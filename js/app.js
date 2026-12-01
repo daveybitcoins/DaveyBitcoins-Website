@@ -1169,8 +1169,9 @@
         return `
             <div class="card">
                 <h2>Market Breadth — % Above Moving Averages</h2>
-                <p style="color:var(--text-dim);font-size:0.8rem">Computed from top ${bc.total_stocks} stocks by market cap. This custom universe differs from S&amp;P 500 breadth indexes. Weekly indicators may include the unfinished week. <strong>Last updated: ${DATA.meta.date}</strong>${(() => { const today = new Date().toISOString().slice(0,10); const diff = Math.floor((new Date(today) - new Date(DATA.meta.date)) / 864e5); return diff > 1 ? ` <span style="color:var(--red);font-weight:700">⚠ ${diff} days old</span>` : ''; })()}</p>
+                <p style="color:var(--text-dim);font-size:0.875rem;margin:0 0 8px"><strong>Breadth captured: <time datetime="${escapeHtml(DATA.meta.date)}">${escapeHtml(DATA.meta.date)}</time></strong> · Equity session date${(() => { const today = new Date().toISOString().slice(0,10); const diff = Math.floor((new Date(today) - new Date(DATA.meta.date)) / 864e5); return diff > 1 ? ` <span style="color:var(--red);font-weight:700">⚠ ${diff} days old</span>` : ''; })()}</p>
                 <div class="stats-row">${statBoxes}</div>
+                <p style="color:var(--text-dim);font-size:0.8rem">Computed from top ${bc.total_stocks} stocks by market cap. This custom universe differs from S&amp;P 500 breadth indexes. Weekly indicators may include the unfinished week.</p>
                 ${renderBreadthGuidance(bc)}
                 <p style="color:var(--text-dim);font-size:0.78rem">${escapeHtml(bc.history_basis || '')} ${stats ? `${stats.history_days} observations, ${stats.history_start} through ${stats.history_end}. Descriptive percentiles from a short sample; no validated forecast.` : 'Insufficient comparable history for historical statistics.'}</p>
                 ${statsHtml}
