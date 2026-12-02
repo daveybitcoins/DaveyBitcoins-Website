@@ -180,6 +180,11 @@ def parse_csv(filepath):
                 sma50 = _safe_float(row.get("SMA 50", "").strip() if row.get("SMA 50") else "")
                 sma200 = _safe_float(row.get("SMA 200", "").strip() if row.get("SMA 200") else "")
 
+                high_52w = _safe_float(row.get("52 Week High"))
+                if high_52w is not None and (not math.isfinite(high_52w) or high_52w <= 0):
+                    high_52w = None
+                below_52w_high_pct = round((1 - price / high_52w) * 100, 2) if high_52w else None
+
                 # Next-fiscal-year P/E: price / next fiscal-year EPS forecast.
                 pe_ttm_raw = row.get("PE Ratio TTM", "").strip()
                 eps_fwd_raw = (
@@ -226,6 +231,8 @@ def parse_csv(filepath):
                     "symbol": symbol,
                     "name": name,
                     "price": price,
+                    "high_52w": high_52w,
+                    "below_52w_high_pct": below_52w_high_pct,
                     "mkt_cap_b": mkt_cap_b,
                     "ema8": ema8,
                     "ema13": ema13,

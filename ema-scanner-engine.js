@@ -102,6 +102,10 @@
                 var asc = sortAsc !== "0";
                 data.sort(function(a, b) {
                     var va = a[sortCol], vb = b[sortCol];
+                    if (sortCol === "below_52w_high_pct") {
+                        if (!Number.isFinite(va)) return Number.isFinite(vb) ? 1 : 0;
+                        if (!Number.isFinite(vb)) return -1;
+                    }
                     if (typeof va === "string") {
                         va = va.toLowerCase();
                         vb = (vb || "").toLowerCase();
@@ -839,6 +843,10 @@
 
                 data.sort((a, b) => {
                     let va = a[key], vb = b[key];
+                    if (key === "below_52w_high_pct") {
+                        if (!Number.isFinite(va)) return Number.isFinite(vb) ? 1 : 0;
+                        if (!Number.isFinite(vb)) return -1;
+                    }
                     if (typeof va === "string") {
                         va = va.toLowerCase();
                         vb = (vb || "").toLowerCase();
@@ -1193,6 +1201,7 @@
             { label: "Name", key: "name" },
             { label: "Sector", key: "sector", filter: true },
             { label: "Price", key: "price" },
+            { label: "Below 52W High %", key: "below_52w_high_pct" },
             { label: "Mkt Cap", key: "mkt_cap_b", defaultAsc: false },
             { label: "Rel Vol", key: "rel_vol" },
             { label: "Next FY P/E", key: "fwd_pe", defaultAsc: true },
@@ -1216,6 +1225,7 @@
                 <td class="name-cell" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</td>
                 <td>${escapeHtml(s.sector)}</td>
                 <td class="num">${fmtPrice(s.price)}</td>
+                <td class="num" title="${Number.isFinite(s.high_52w) ? '52-week high: ' + fmtPrice(s.high_52w) : '52-week high unavailable'}">${Number.isFinite(s.below_52w_high_pct) ? s.below_52w_high_pct.toFixed(2) + '%' : '—'}</td>
                 <td class="num">${fmtCap(s.mkt_cap_b)}</td>
                 <td class="num">${fmt(s.rel_vol)}</td>
                 <td class="num">${s.fwd_pe != null ? s.fwd_pe.toFixed(1) + '×' : '—'}</td>
@@ -1235,7 +1245,7 @@
         el.innerHTML = `
             <div class="card">
                 <h2>Full Scanner &mdash; ${data.length} Stocks</h2>
-                <p>Sorted by Price vs 21W EMA. Click column headers to re-sort.</p>
+                <p>Sorted by Price vs 21W EMA. Click column headers to re-sort. Below 52W High % measures the decline from the 52-week high (0% = at the high).</p>
                 ${buildToolbar("scanner", data, headers)}
                 <div class="table-wrap">
                     <table id="scanner-table">

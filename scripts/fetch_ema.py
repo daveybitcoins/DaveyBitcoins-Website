@@ -37,6 +37,7 @@ CSV_DIR = os.path.join(PROJECT_DIR, "csv")
 API_FIELDS = [
     "name",                 # Symbol (ticker symbol like NVDA)
     "description",          # Company name
+    "price_52_week_high",    # 52-week intraday high
     "close",                # Price
     "change",               # Price Change % 1 day
     "volume",               # Volume 1 day
@@ -63,6 +64,7 @@ CSV_COLUMNS = [
     "Symbol",
     "Description",
     "Price",
+    "52 Week High",
     "Price - Currency",
     "Price Change % 1 day",
     "Volume 1 day",
@@ -156,6 +158,7 @@ def build_csv_rows(df):
             "Symbol": symbol,
             "Description": row.get("description", ""),
             "Price": row.get("close", ""),
+            "52 Week High": row.get("price_52_week_high", ""),
             "Price - Currency": "USD",
             "Price Change % 1 day": row.get("change", 0) or 0,
             "Volume 1 day": int(row.get("volume", 0) or 0),
