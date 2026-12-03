@@ -236,6 +236,10 @@ function syncEmaScanner() {
     resolve(repositoryRoot, "data/scanner_data.json"),
     resolve(dataDirectory, "scanner_data.json"),
   );
+
+  for (const file of ["breadth_history.csv", "breadth_top300_history.csv"]) {
+    copyFileSync(resolve(repositoryRoot, "data", file), resolve(dataDirectory, file));
+  }
 }
 
 function syncDividendTracker() {
