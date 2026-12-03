@@ -2,12 +2,12 @@
   "source": "Yahoo Finance via yfinance, auto_adjust=False",
   "source_url": "https://finance.yahoo.com/quote/SPY/history/",
   "first_date": "1993-01-29",
-  "last_date": "2026-11-30",
-  "rows": 8517,
+  "last_date": "2026-12-02",
+  "rows": 8519,
   "price_basis": "Close: split-adjusted, not dividend-adjusted",
   "total_return_index": "Adj Close / first Adj Close * 100; distributions reinvested, before taxes and trading costs",
   "completion_policy": "Include sessions through the latest completed NYSE close, including early closes; live quotes never enter history",
   "risk_policy": "Prior calendar week only; first 200 weeks warm up, trailing percentile uses up to 20 years",
   "legacy_proxy": "spy_legacy_proxy.csv: archived scaled SPX before SPY inception, inherited adjustment basis unverified; excluded from all models and simulations",
-  "sha256": "b01ccd4f35e16e787cab268dcf27debeaa3ab1f2d0dc54e659d9b8e420d8f4a7"
+  "sha256": "1b5fd9df5a1c736001f7b2e72ca88ecc44ed0cef519c675d7a7249ad6346076c"
 }
