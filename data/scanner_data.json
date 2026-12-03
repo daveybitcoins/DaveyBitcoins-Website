@@ -1,7 +1,7 @@
 {
   "meta": {
     "date": "2026-12-01",
-    "latest_completed_session": "2026-12-01",
+    "latest_completed_session": "2026-12-02",
     "total_stocks": 300,
     "generated_at": "2026-12-02T02:52:15.767920+00:00",
     "index_etfs": [
@@ -81,7 +81,7 @@
       "dev_pct": -59.6,
       "zone": "Accumulate",
       "zone_color": "#2563eb",
-      "generated_at": "2026-12-02T02:52:15.767920+00:00"
+      "generated_at": "2026-12-03T14:21:24.022969+00:00"
     }
   ],
   "dashboard": {
