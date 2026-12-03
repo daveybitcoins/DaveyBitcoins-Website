@@ -22,12 +22,48 @@ if __package__:
 else:
     from market_sessions import equity_fetch_session
 
-try:
-    from tradingview_screener import Query, col
-except ImportError:
-    print("Error: tradingview-screener not installed.")
-    print("Run: pip3 install tradingview-screener")
-    sys.exit(1)
+import time
+import urllib.error
+import urllib.request
+import pandas as pd
+
+
+def scan_tradingview(fields, filters, limit, sort=None):
+    """Query the scanner directly without the unavailable third-party wrapper."""
+    payload = {
+        "markets": ["america"],
+        "symbols": {"query": {"types": []}, "tickers": []},
+        "options": {"lang": "en"},
+        "columns": fields, "filter": filters, "range": [0, limit],
+    }
+    if sort:
+        payload["sort"] = {"sortBy": sort, "sortOrder": "desc", "nullsFirst": False}
+    request = urllib.request.Request(
+        "https://scanner.tradingview.com/america/scan",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0",
+                 "Origin": "https://www.tradingview.com"},
+    )
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                result = json.load(response)
+            break
+        except (urllib.error.URLError, TimeoutError) as error:
+            if isinstance(error, urllib.error.HTTPError) and error.code not in (429, 500, 502, 503, 504):
+                raise
+            if attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
+    if not isinstance(result.get("totalCount"), int) or not isinstance(result.get("data"), list):
+        raise ValueError("Invalid TradingView scanner response")
+    rows = []
+    for row in result["data"]:
+        if not isinstance(row.get("s"), str) or not isinstance(row.get("d"), list) or len(row["d"]) != len(fields):
+            raise ValueError("Invalid TradingView scanner row")
+        rows.append([row["s"], *row["d"]])
+    return result["totalCount"], pd.DataFrame(rows, columns=["ticker", *fields])
+
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
@@ -116,18 +152,12 @@ def fetch_data():
     print("Fetching data from TradingView scanner API...")
 
     try:
-        count, df = (Query()
-            .select(*API_FIELDS)
-            .where(
-                col("market_cap_basic") > 1_000_000_000,
-                col("is_primary") == True,
-                col("exchange").isin(["NYSE", "NASDAQ", "AMEX", "CBOE"]),
-                col("type") == "stock",
-            )
-            .order_by("market_cap_basic", ascending=False)
-            .limit(BATCH_SIZE)
-            .get_scanner_data()
-        )
+        count, df = scan_tradingview(API_FIELDS, [
+            {"left": "market_cap_basic", "operation": "greater", "right": 1_000_000_000},
+            {"left": "is_primary", "operation": "equal", "right": True},
+            {"left": "exchange", "operation": "in_range", "right": ["NYSE", "NASDAQ", "AMEX", "CBOE"]},
+            {"left": "type", "operation": "equal", "right": "stock"},
+        ], BATCH_SIZE, sort="market_cap_basic")
     except Exception as e:
         print(f"  TradingView API error: {e}")
         raise SystemExit(1)
@@ -207,14 +237,9 @@ def fetch_index_data():
     falling back to yfinance if TradingView returns nothing."""
     print("Fetching index ETF data (SPY, QQQ)...")
 
-    count, df = (Query()
-        .select(*API_FIELDS)
-        .where(
-            col("name").isin(INDEX_TICKERS),
-        )
-        .limit(10)
-        .get_scanner_data()
-    )
+    count, df = scan_tradingview(API_FIELDS, [
+        {"left": "name", "operation": "in_range", "right": INDEX_TICKERS},
+    ], 10)
 
     print(f"  API returned {len(df)} index ETFs")
 

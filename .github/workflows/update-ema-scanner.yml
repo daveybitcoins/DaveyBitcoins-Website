@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   update:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # TradingView equity data is independent of the upstream BTC/SPY fetch.
     # Run even when that job fails, using the last validated BTC history.
     timeout-minutes: 15
@@ -36,6 +36,9 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements-actions.txt
+
+      - name: Check scanner transport
+        run: python -m unittest discover -s tests -p 'test_scanner_transport.py'
 
       - name: Fetch & process EMA data
         env:
