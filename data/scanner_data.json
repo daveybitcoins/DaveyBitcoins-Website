@@ -32378,5 +32378,22 @@
   "vix_context": {
     "level": 19.26,
     "change": -12.3
+  },
+  "breadth_preview": {
+    "above_5d": 69.7,
+    "above_20d": 67.3,
+    "above_50d": 62.0,
+    "above_200d": 65.4,
+    "total_stocks": 300,
+    "valid_counts": {
+      "above_5d": 300,
+      "above_20d": 300,
+      "above_50d": 300,
+      "above_200d": 298
+    },
+    "as_of": "2026-12-03",
+    "captured_at": "2026-12-03T14:24:20.304817+00:00",
+    "provisional": true,
+    "history_basis": "Provisional vendor snapshot; quotes may be delayed. Excluded from completed-session history."
   }
 }

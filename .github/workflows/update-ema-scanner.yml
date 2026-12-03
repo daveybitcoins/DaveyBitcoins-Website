@@ -10,7 +10,12 @@ on:
     workflows: ["Update price data"]
     types: [completed]
     branches: [main]
-  workflow_dispatch:         # manual trigger
+  workflow_dispatch:
+    inputs:
+      refresh_breadth_now:
+        description: Capture a provisional breadth snapshot now
+        type: boolean
+        default: false
 
 concurrency:
   group: ema-scanner-update
@@ -49,6 +54,10 @@ jobs:
           # The generator uses the NYSE close (including holidays, DST and early
           # closes) and preserves the summary during BTC-only refreshes.
           python scripts/generate_summary.py
+
+      - name: Refresh provisional breadth on request
+        if: inputs.refresh_breadth_now == true
+        run: python scripts/refresh_breadth.py
 
       - name: Update cache-bust timestamps
         run: |

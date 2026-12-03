@@ -141,6 +141,10 @@
             ]);
             lastRiskRefreshClose = riskMarketCloseKey(new Date());
             DATA = await scannerResp.json();
+            const preview = DATA.breadth_preview;
+            if (preview?.provisional && preview.as_of > DATA.meta.date) {
+                DATA.breadth_context = preview;
+            }
             document.getElementById("loading").style.display = "none";
             document.getElementById("data-date").innerHTML =
                 `<span class="pill pill-date">Data: ${DATA.meta.date}</span><span class="pill pill-count">${DATA.meta.total_stocks} stocks</span>`;
@@ -1177,7 +1181,7 @@
         return `
             <div class="card">
                 <h2>Market Breadth — % Above Moving Averages</h2>
-                <p style="color:var(--text-dim);font-size:0.875rem;margin:0 0 8px"><strong>Breadth captured: <time datetime="${escapeHtml(DATA.meta.date)}">${escapeHtml(DATA.meta.date)}</time></strong> · Equity session date${(() => { const today = new Date().toISOString().slice(0,10); const diff = Math.floor((new Date(today) - new Date(DATA.meta.date)) / 864e5); return diff > 1 ? ` <span style="color:var(--red);font-weight:700">⚠ ${diff} days old</span>` : ''; })()}</p>
+                <p style="color:var(--text-dim);font-size:0.875rem;margin:0 0 8px"><strong>Breadth captured: <time datetime="${escapeHtml(bc.captured_at || DATA.meta.date)}">${escapeHtml(bc.captured_at ? new Date(bc.captured_at).toLocaleString('en-US', {timeZone: 'America/New_York'}) + ' ET' : DATA.meta.date)}</time></strong> · ${bc.provisional ? 'Provisional snapshot · quotes may be delayed' : 'Completed equity session'}${!bc.provisional && DATA.meta.latest_completed_session > DATA.meta.date ? ' · Update pending' : ''}</p>
                 <div class="stats-row">${statBoxes}</div>
                 <p style="color:var(--text-dim);font-size:0.8rem">Computed from top ${bc.total_stocks} stocks by market cap. This custom universe differs from S&amp;P 500 breadth indexes. Weekly indicators may include the unfinished week.</p>
                 ${renderBreadthGuidance(bc)}
