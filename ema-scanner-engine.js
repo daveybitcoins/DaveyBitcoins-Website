@@ -182,7 +182,6 @@
     // === RENDER ALL ===
     function renderAll() {
         renderDashboard();
-        mountBreadthHistory();
         renderScanner();
         renderPullbacks();
         renderMomentum();
@@ -964,7 +963,6 @@
             ${renderIndexCard()}
 
             ${renderBreadthCard()}
-            <section class="card" id="breadth-history" aria-label="Recovered breadth history"></section>
 
             <div class="stats-row">
                 <div class="stat-box">
@@ -987,76 +985,6 @@
 
             ${aiHtml}
         `;
-    }
-
-    let breadthHistoryRequest;
-    function parseBreadthHistory(csv) {
-        return csv.trim().split(/\r?\n/).slice(1).map(line => {
-            const [date, ...values] = line.split(",");
-            return {date, values: values.map(value => value.trim() === "" ? null : Number(value))};
-        }).filter(row => /^\d{4}-\d{2}-\d{2}$/.test(row.date))
-          .sort((a, b) => a.date.localeCompare(b.date));
-    }
-
-    async function mountBreadthHistory() {
-        const host = document.getElementById("breadth-history");
-        if (!host) return;
-        host.textContent = "Loading recovered breadth history…";
-        const files = ["breadth_top300_history.csv", "breadth_history.csv"];
-        if (!breadthHistoryRequest) breadthHistoryRequest = Promise.all(files.map(async file => {
-            const response = await fetch("/data/" + file);
-            if (!response.ok) throw new Error("History unavailable");
-            return parseBreadthHistory(await response.text());
-        })).catch(error => { breadthHistoryRequest = null; throw error; });
-        try {
-            const datasets = await breadthHistoryRequest;
-            if (!host.isConnected) return;
-            host.innerHTML = `<h2>Breadth history</h2>
-                <div style="display:flex;gap:1rem;flex-wrap:wrap;margin:1rem 0">
-                    <label>Series <select id="breadth-series"><option value="1">Legacy archive · 2006–2026</option><option value="0">Top 300 · retained snapshots</option></select></label>
-                    <label>Range <select id="breadth-range"><option value="0">All history</option><option value="90">90 days</option><option value="365">1 year</option><option value="1826">5 years</option></select></label>
-                    <label>Moving average <select id="breadth-average"><option value="3">200 day</option><option value="2">50 day</option><option value="1">20 day</option><option value="0">5 day</option></select></label>
-                </div>
-                <p id="breadth-history-note"></p><div id="breadth-history-plot"></div>
-                <p><a id="breadth-history-download" download>Download this series (CSV)</a></p>`;
-            const draw = () => {
-                const series = Number(host.querySelector("#breadth-series").value);
-                const days = Number(host.querySelector("#breadth-range").value);
-                const average = Number(host.querySelector("#breadth-average").value);
-                const all = datasets[series];
-                const end = Date.parse(all.at(-1)?.date);
-                const rows = all.filter(row => !days || Date.parse(row.date) >= end - days * 86400000);
-                const valid = rows.filter(row => Number.isFinite(row.values[average]) && row.values[average] >= 0 && row.values[average] <= 100);
-                const note = series === 1
-                    ? "Recovered legacy archive. This series mixes imported S&P 500 readings and scanner readings; source membership cannot be verified for every row. Original values, including zeros, are preserved. It is not used in current percentiles or guidance."
-                    : "Top 300 eligible common stocks by snapshot market cap. Missing readings remain gaps. Dates follow retained snapshot filenames; vendor close timestamps are unverified.";
-                host.querySelector("#breadth-history-note").textContent = note;
-                host.querySelector("#breadth-history-download").href = "/data/" + files[series];
-                if (!valid.length) {
-                    host.querySelector("#breadth-history-plot").textContent = "No readings available for this selection.";
-                    return;
-                }
-                const start = Date.parse(rows[0].date), span = Math.max(1, end - start);
-                let path = "", previous = null;
-                for (const row of rows) {
-                    const value = row.values[average], date = Date.parse(row.date);
-                    if (!Number.isFinite(value) || value < 0 || value > 100) { previous = null; continue; }
-                    const x = 45 + (date - start) / span * 900, y = 220 - value * 2;
-                    path += `${previous === null || date - previous > 7 * 86400000 ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)} `;
-                    previous = date;
-                }
-                host.querySelector("#breadth-history-plot").innerHTML = `<p>${valid.length.toLocaleString()} readings · ${valid[0].date} through ${valid.at(-1).date}</p>
-                    <svg viewBox="0 0 970 255" role="img" aria-label="Historical percentage of stocks above the selected moving average" style="width:100%;min-height:180px;color:var(--text-dim)">
-                    ${[0, 50, 100].map(v => `<line x1="45" x2="945" y1="${220-v*2}" y2="${220-v*2}" stroke="currentColor" opacity="0.2"/><text x="2" y="${225-v*2}" fill="currentColor" font-size="14">${v}%</text>`).join("")}
-                    <path d="${path}" fill="none" stroke="#f7931a" stroke-width="1.5"/>
-                    <text x="45" y="248" fill="currentColor" font-size="14">${rows[0].date}</text><text x="945" y="248" text-anchor="end" fill="currentColor" font-size="14">${rows.at(-1).date}</text></svg>`;
-            };
-            host.querySelectorAll("select").forEach(select => select.addEventListener("change", draw));
-            draw();
-        } catch (error) {
-            host.textContent = "Breadth chart could not load. Reload to retry. The archived CSV remains available at /data/breadth_history.csv.";
-            console.error(error);
-        }
     }
 
     // === MARKET BREADTH ===

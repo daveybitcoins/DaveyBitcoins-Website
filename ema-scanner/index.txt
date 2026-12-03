@@ -21,7 +21,7 @@ b:["$","section","outperformers",{"className":"tab-content","id":"tab-outperform
 c:["$","section","sectors",{"className":"tab-content","id":"tab-sectors"}]
 d:["$","section","crossovers",{"className":"tab-content","id":"tab-crossovers"}]
 e:["$","footer",null,{"children":["$","p",null,{"children":"Data sourced from TradingView. Updated daily. Not financial advice."}]}]
-f:["$","$L17",null,{"src":"/ema-scanner-engine.js?v=2b2a4e683fdd5757","strategy":"afterInteractive"}]
+f:["$","$L17",null,{"src":"/ema-scanner-engine.js?v=1c62fedbb5c18c85","strategy":"afterInteractive"}]
 10:["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/1q0qeohefr31r.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]
 11:["$","script","script-0",{"src":"/_next/static/chunks/1z6x88ihszho0.js","async":true,"nonce":"$undefined"}]
 12:["$","$L18",null,{"children":["$","$19",null,{"name":"Next.MetadataOutlet","children":"$@1a"}]}]
