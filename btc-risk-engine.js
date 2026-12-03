@@ -918,7 +918,7 @@ async function main() {
       "2020-03": { label: "COVID-19 crash", lowPrice: 4860.35, info: "Global pandemic liquidity crisis. Bitcoin crashed 50% in 2 days to $3,800 as all assets were sold. Fed stimulus ignited the bull run to $69K." },
       "2022-11": { label: "FTX collapse / bear bottom", lowPrice: 15599.05, info: "FTX exchange and Alameda Research collapsed, $8B in customer funds lost. Contagion spread across crypto. Bitcoin fell to $15,500." },
       "2022-12": { label: "FTX collapse / bear bottom", lowPrice: 16256.25, info: "Post-FTX capitulation bottom. Genesis/DCG concerns lingered but selling exhausted. Set the floor for the 2023-24 recovery and ETF approvals." },
-      "2026-06": { label: "2026 Bear Market Low", lowPrice: 61540, info: "Peak Quantum Fear" }
+      "2026-06": { label: "Peak Quantum Fear", lowPrice: 61540, info: "Peak Quantum Fear" }
     };
 
     function getEventMeta(dateStr) {
@@ -1013,7 +1013,7 @@ async function main() {
     lows.forEach(low => {
       const tr = document.createElement('tr');
       const meta = low._latest52WeekLow ? {
-        label: low.date.slice(0, 4) + ' Bear Market Low',
+        label: low.date.startsWith('2026-') ? 'Peak Quantum Fear' : low.date.slice(0, 4) + ' Bear Market Low',
         info: 'Peak Quantum Fear'
       } : getEventMeta(low.date);
       const price = low.price;
