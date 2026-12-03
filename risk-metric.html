@@ -1345,7 +1345,7 @@ async function main() {
       "2020-03": { label: "COVID-19 crash", lowPrice: 4860.35, info: "Global pandemic liquidity crisis. Bitcoin crashed 50% in 2 days to $3,800 as all assets were sold. Fed stimulus ignited the bull run to $69K." },
       "2022-11": { label: "FTX collapse / bear bottom", lowPrice: 15599.05, info: "FTX exchange and Alameda Research collapsed, $8B in customer funds lost. Contagion spread across crypto. Bitcoin fell to $15,500." },
       "2022-12": { label: "FTX collapse / bear bottom", lowPrice: 16256.25, info: "Post-FTX capitulation bottom. Genesis/DCG concerns lingered but selling exhausted. Set the floor for the 2023-24 recovery and ETF approvals." },
-      "2026-06": { label: "2026 Bear Market Low", lowPrice: 61540, info: "A low-risk reading during the 2026 drawdown. The latest table entry uses the lowest daily close in the trailing 52 weeks and updates with new daily data." }
+      "2026-06": { label: "2026 Bear Market Low", lowPrice: 61540, info: "Peak Quantum Fear" }
     };
 
     function getEventMeta(dateStr) {
@@ -1441,7 +1441,7 @@ async function main() {
       const tr = document.createElement('tr');
       const meta = low._latest52WeekLow ? {
         label: low.date.slice(0, 4) + ' Bear Market Low',
-        info: 'The latest row compares the trailing 52-week daily closes, the current quote, and the verified November 21, 2026 BTC-USD intraday low of $55,500. Intraday prices are provisional; the risk score is calculated at the displayed price.'
+        info: 'Peak Quantum Fear'
       } : getEventMeta(low.date);
       const price = low.price;
       const pStr = price >= 1e6 ? '$' + (price / 1e6).toFixed(1) + 'M' :
