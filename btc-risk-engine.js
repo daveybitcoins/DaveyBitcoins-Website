@@ -816,9 +816,7 @@ async function main() {
   // Risk-price table
   {
     const tbl = document.getElementById('riskTable');
-    const riskLevels=[0.01];
-    for(let r=0.05;r<=0.50;r+=0.05) riskLevels.push(r);
-    for(let r=0.60;r<=1.001;r+=0.10) riskLevels.push(r);
+    const riskLevels=[0, 0.005, 0.01, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 1.00];
     for(const r of riskLevels){
       const price=priceAtRiskForPoint(last,r);
       const cell=document.createElement('div');
@@ -827,7 +825,7 @@ async function main() {
       const pctMove=((price/last.price-1)*100).toFixed(1);
       const pctStr=pctMove>=0?'+'+pctMove+'%':pctMove+'%';
       const pctColor=pctMove>=0?'#58c56f':'#ef5d4f';
-      const rLabel=r.toFixed(2);
+      const rLabel=r === 0 ? '0.0' : r.toFixed(r < 0.01 ? 3 : 2);
       cell.innerHTML='<div class="rc-risk" style="color:'+riskTextColor(r)+'">'+rLabel+'</div><div class="rc-price">'+pStr+'</div><div style="font-size:0.62rem;margin-top:3px;color:'+pctColor+';letter-spacing:0.3px">'+pctStr+'</div>';
       tbl.appendChild(cell);
     }
