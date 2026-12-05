@@ -557,7 +557,7 @@ export default function BitcoinRiskMetricPage() {
 
         <p className="spy-footer">Educational tools only · Not financial advice</p>
       </div>
-      <Script src="/btc-risk-engine.js?v=20261204-risk-targets-001" strategy="afterInteractive" />
+      <Script src="/btc-risk-engine.js?v=20261204-daily-close" strategy="afterInteractive" />
     </main>
   );
 }
