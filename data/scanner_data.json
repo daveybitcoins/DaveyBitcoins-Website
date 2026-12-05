@@ -3,7 +3,7 @@
     "date": "2026-12-04",
     "latest_completed_session": "2026-12-04",
     "total_stocks": 300,
-    "generated_at": "2026-12-05T02:45:49.212478+00:00",
+    "generated_at": "2026-12-05T02:56:02.300263+00:00",
     "index_etfs": [
       "SPY",
       "QQQ",
@@ -81,7 +81,7 @@
       "dev_pct": -70.0,
       "zone": "Accumulate",
       "zone_color": "#2563eb",
-      "generated_at": "2026-12-05T02:45:49.212478+00:00"
+      "generated_at": "2026-12-05T02:56:02.300263+00:00"
     }
   ],
   "dashboard": {
