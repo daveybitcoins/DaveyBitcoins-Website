@@ -2,8 +2,9 @@ name: Update price data
 
 on:
   schedule:
-    - cron: '0 15 * * *'   # 11:00 AM ET daily
-    - cron: '0 21 * * *'   # 5:00 PM ET daily
+    - cron: '10 0 * * *'  # After the UTC BTC daily close (7 PM EST / 8 PM EDT)
+    - cron: '0 15 * * *'   # 10 AM EST / 11 AM EDT
+    - cron: '0 21 * * *'   # 4 PM EST / 5 PM EDT
   workflow_dispatch:
 
 concurrency:
@@ -17,53 +18,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: Fetch latest daily close and append to CSV
-        run: |
-          LAST_DATE=$(awk -F',' 'NF && $1~/^[0-9]/{line=$1} END{print line}' data.csv)
-          echo "Last date in CSV: $LAST_DATE"
-
-          # Fetch recent daily data from CoinGecko (free, no key needed)
-          JSON=$(curl -sf "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days=7&interval=daily")
-          if [ -z "$JSON" ]; then
-            echo "API call failed, skipping"
-            exit 0
-          fi
-
-          # Parse prices, update today's price if changed, append new dates
-          ADDED=0
-          UPDATED=0
-          while IFS= read -r line; do
-            DATE=$(echo "$line" | cut -d'|' -f1)
-            PRICE=$(echo "$line" | cut -d'|' -f2)
-            if [[ "$DATE" > "$LAST_DATE" ]]; then
-              echo "${DATE},${PRICE}" >> data.csv
-              ADDED=$((ADDED+1))
-              echo "Added: $DATE, $PRICE"
-            elif [[ "$DATE" == "$LAST_DATE" ]]; then
-              OLD_PRICE=$(awk -F',' 'NF && $1~/^[0-9]/{p=$2} END{print p}' data.csv)
-              if [[ "$PRICE" != "$OLD_PRICE" ]]; then
-                # Replace the last data line in CSV with updated price
-                TMPF=$(mktemp)
-                awk -F',' -v d="$DATE" -v p="$PRICE" 'NR==FNR{last=NR;next} FNR==last && $1==d{print d","p;next} {print}' data.csv data.csv > "$TMPF" && mv "$TMPF" data.csv
-                UPDATED=1
-                echo "Updated: $DATE, $OLD_PRICE -> $PRICE"
-              fi
-            fi
-          done < <(echo "$JSON" | python3 -c "
-          import sys, json
-          from datetime import datetime, timezone
-          data = json.load(sys.stdin)
-          by_date = {}
-          for ts_ms, price in data['prices']:
-              dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
-              d = dt.strftime('%Y-%m-%d')
-              by_date[d] = round(price, 2)  # last value wins
-          for d in sorted(by_date):
-              print(f'{d}|{by_date[d]}')
-          ")
-
-          echo "Added $ADDED new entries, updated $UPDATED existing"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -196,46 +150,11 @@ jobs:
           update_with_finnhub('QQQ', 'data_qqq.csv')
           "
 
-      - name: Fetch live BTC quote from CoinGecko
-        run: |
-          python3 -c "
-          import urllib.request, json, csv
-          from datetime import datetime, timezone
+      - name: Test completed BTC candle handling
+        run: python3 -m unittest discover -s tests -p test_btc_closes.py
 
-          url = 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd'
-          try:
-              resp = urllib.request.urlopen(url)
-              data = json.loads(resp.read())
-          except Exception as e:
-              print(f'CoinGecko simple price error: {e}')
-              exit(0)
-
-          price = data.get('bitcoin', {}).get('usd')
-          if not price:
-              print('No BTC price returned')
-              exit(0)
-
-          price = str(round(price, 2))
-          today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
-
-          # Read existing CSV (has date,price header)
-          rows = {}
-          with open('data.csv', 'r') as f:
-              for line in f:
-                  line = line.strip()
-                  if line and ',' in line:
-                      d, p = line.split(',', 1)
-                      if d[:4].isdigit():
-                          rows[d] = p
-
-          old = rows.get(today, 'N/A')
-          rows[today] = price
-          with open('data.csv', 'w') as f:
-              f.write('date,price\n')
-              for d in sorted(rows.keys()):
-                  f.write(f'{d},{rows[d]}\n')
-          print(f'  BTC: CoinGecko live \${price} for {today} (was {old})')
-          "
+      - name: Refresh completed BTC daily closes
+        run: python3 scripts/update_btc_closes.py
 
       - name: Validate generated price data
         run: python scripts/validate_data.py --prices
