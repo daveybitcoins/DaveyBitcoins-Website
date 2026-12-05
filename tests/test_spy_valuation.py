@@ -12,6 +12,27 @@ class Reader:
     def __init__(self, text): self.pages = [Page(text)]
 
 class SpyValuationTests(unittest.TestCase):
+    def test_annual_growth_wording_from_november_and_december_reports(self):
+        for current, expected in (
+            ('analysts are projecting earnings growth of 33.7%', 33.7),
+            ('analysts are predicting (year-over-year) earnings growth of 34.4%', 34.4),
+            ('S&P 500 companies are expected to report year-over-year growth in earnings\nof 34.4%', 34.4),
+        ):
+            text = ('The forward 12-month P/E ratio for the S&P 500 is 17.5.\n'
+                    f'For CY 2026, {current}.\n'
+                    'For CY 2027, analysts are projecting earnings growth of 16.5%.')
+            with self.subTest(current=current), patch.object(valuation, 'PdfReader', return_value=Reader(text)):
+                self.assertEqual(valuation.extract_factset_metrics(b'', 2026), (17.5, expected, 16.5))
+
+    def test_quarter_and_unrelated_year_do_not_replace_missing_calendar_year(self):
+        text = ('The forward 12-month P/E ratio for the S&P 500 is 17.5.\n'
+                'For Q4 2026, analysts are projecting earnings growth of 29.5%.\n'
+                'For CY 2025, analysts are projecting earnings growth of 26.0%.\n'
+                'For CY 2027, analysts are projecting earnings growth of 16.5%.')
+        with patch.object(valuation, 'PdfReader', return_value=Reader(text)):
+            with self.assertRaisesRegex(RuntimeError, 'current- and next-year'):
+                valuation.extract_factset_metrics(b'', 2026)
+
     def test_explicit_report_close_instead_of_guessed_weekday(self):
         sample = 'The bottom-up target price for the S&P 500 is 9240.59, which is 19.3% above the closing price of 7747.71.'
         with patch.object(valuation, 'PdfReader', return_value=Reader(sample)):

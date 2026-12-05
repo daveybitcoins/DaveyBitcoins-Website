@@ -448,42 +448,33 @@ FALLBACK_TICKERS = {
 
 def fetch_tv_data():
     """Fetch all US dividend-paying stocks and ETFs from TradingView."""
-    from tradingview_screener import col, Query
     import pandas as pd
 
-    dfs = []
+    if __package__:
+        from .fetch_ema import scan_tradingview
+    else:
+        from fetch_ema import scan_tradingview
+
+    common_filters = [
+        {"left": "dividends_yield", "operation": "greater", "right": 0},
+        {"left": "exchange", "operation": "in_range", "right": ["NYSE", "NASDAQ", "AMEX", "CBOE"]},
+    ]
 
     print("Fetching dividend-paying stocks from TradingView...")
-    _, stock_df = (
-        Query()
-        .select(*TV_FIELDS)
-        .where(
-            col("dividends_yield") > 0,
-            col("is_primary") == True,
-            col("exchange").isin(["NYSE", "NASDAQ", "AMEX", "CBOE"]),
-            col("type") == "stock",
-        )
-        .order_by("dividends_yield", ascending=False)
-        .limit(5000)
-        .get_scanner_data()
-    )
+    _, stock_df = scan_tradingview(TV_FIELDS, [
+        *common_filters,
+        {"left": "is_primary", "operation": "equal", "right": True},
+        {"left": "type", "operation": "equal", "right": "stock"},
+    ], 5000, sort="dividends_yield")
     print(f"  {len(stock_df)} dividend-paying stocks")
-    dfs.append(stock_df)
+    dfs = [stock_df]
 
     print("Fetching dividend-paying ETFs/funds from TradingView...")
     try:
-        _, etf_df = (
-            Query()
-            .select(*TV_FIELDS)
-            .where(
-                col("dividends_yield") > 0,
-                col("exchange").isin(["NYSE", "NASDAQ", "AMEX", "CBOE"]),
-                col("type") == "fund",
-            )
-            .order_by("dividends_yield", ascending=False)
-            .limit(5000)
-            .get_scanner_data()
-        )
+        _, etf_df = scan_tradingview(TV_FIELDS, [
+            *common_filters,
+            {"left": "type", "operation": "equal", "right": "fund"},
+        ], 5000, sort="dividends_yield")
         print(f"  {len(etf_df)} dividend-paying ETFs/funds")
         dfs.append(etf_df)
     except Exception as e:

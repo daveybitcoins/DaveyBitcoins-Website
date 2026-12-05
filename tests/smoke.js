@@ -63,6 +63,33 @@ async function assertSectionNavigation(page, expectedCount, dashboardName) {
   }
 }
 
+async function assertMobileSectionNavigation(page, dashboardName) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const nav = page.locator('.risk-section-nav');
+  const links = nav.locator('a');
+  const layout = await nav.evaluate((element) => {
+    const strip = element.querySelector('.risk-section-nav__links');
+    return { viewport: window.innerWidth, document: document.documentElement.scrollWidth,
+      position: getComputedStyle(element).position, visible: element.getBoundingClientRect().height > 0,
+      stripWidth: strip.clientWidth, stripContent: strip.scrollWidth };
+  });
+  if (!layout.visible || layout.position !== 'static' || layout.document > layout.viewport + 1 || layout.stripContent <= layout.stripWidth) {
+    throw new Error(`${dashboardName} mobile section navigation layout: ${JSON.stringify(layout)}`);
+  }
+  await links.first().focus();
+  const count = await links.count();
+  for (let i = 1; i < count; i++) await page.keyboard.press('Tab');
+  const last = links.last();
+  if (!await last.evaluate((element) => {
+    const link = element.getBoundingClientRect();
+    const strip = element.parentElement.getBoundingClientRect();
+    return document.activeElement === element && link.left >= strip.left - 1 && link.right <= strip.right + 1;
+  })) throw new Error(`${dashboardName} could not reach the last mobile navigation link by keyboard`);
+  const href = await last.getAttribute('href');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((hash) => window.location.hash === hash, href);
+}
+
 const checks = [
   {
     path: dashboardPath('ema-scanner'),
@@ -361,6 +388,7 @@ const checks = [
       if (mobileWidth.document > mobileWidth.viewport + 1) {
         throw new Error(`BTC dashboard overflows mobile viewport: ${JSON.stringify(mobileWidth)}`);
       }
+      if (isNextExport) await assertMobileSectionNavigation(page, 'BTC');
     },
   },
   {
@@ -494,6 +522,7 @@ const checks = [
       if (covidCells[5] !== `${expectedOneYear >= 0 ? '+' : ''}${expectedOneYear}%`) {
         throw new Error(`SPY 1Y event return uses the wrong horizon: ${covidCells[5]}`);
       }
+      if (isNextExport) await assertMobileSectionNavigation(page, 'SPY');
     },
   },
 ];
