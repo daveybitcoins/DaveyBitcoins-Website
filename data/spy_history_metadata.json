@@ -9,5 +9,5 @@
   "completion_policy": "Include sessions through the latest completed NYSE close, including early closes; live quotes never enter history",
   "risk_policy": "Prior calendar week only; first 200 weeks warm up, trailing percentile uses up to 20 years",
   "legacy_proxy": "spy_legacy_proxy.csv: archived scaled SPX before SPY inception, inherited adjustment basis unverified; excluded from all models and simulations",
-  "sha256": "c95e8f8365f92a4e4bd234787a7a51def484af237b1d9884dcadd830df19ba27"
+  "sha256": "a8b147d16c7a5107362fb6c9ca16d84388e8040fed5d1a6bbb70ba9541a41d4b"
 }
