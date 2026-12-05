@@ -62,7 +62,10 @@ def extract_factset_metrics(pdf_bytes, report_year):
     growth_matches = {
         int(year): float(growth)
         for year, growth in re.findall(
-            r"For\s+CY\s+(\d{4}),\s+analysts\s+are\s+projecting\s+earnings\s+growth\s+of\s+(-?[0-9]+(?:\.[0-9]+)?)%",
+            r"For\s+CY\s+(\d{4}),\s+(?:"
+            r"analysts\s+are\s+(?:projecting|predicting)\s+(?:\(year-over-year\)\s+)?earnings\s+growth"
+            r"|S&P\s+500\s+companies\s+are\s+expected\s+to\s+report\s+year-over-year\s+growth\s+in\s+earnings"
+            r")\s+of\s+(-?[0-9]+(?:\.[0-9]+)?)%",
             text,
             flags=re.IGNORECASE,
         )

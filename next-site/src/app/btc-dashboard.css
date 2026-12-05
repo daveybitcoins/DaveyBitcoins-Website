@@ -767,6 +767,43 @@
 /* Consistent, readable dashboard surfaces. */
 .risk-section-nav__label, .risk-section-nav a span { font-size: .75rem; }
 .risk-section-nav a { font-size: .8125rem; white-space: normal; line-height: 1.35; padding: .55rem .35rem; }
+
+@media (width < 900px) {
+  .risk-section-nav {
+    display: block;
+    position: static;
+    box-sizing: border-box;
+    width: calc(100% - 3rem);
+    margin-inline: auto;
+    padding: 0.6rem 0.5rem;
+    backdrop-filter: none;
+  }
+  .risk-section-nav__label {
+    padding-bottom: 0.25rem;
+    border-bottom: 0;
+    color: var(--spy-muted);
+  }
+  .risk-section-nav__links {
+    display: flex;
+    gap: 0.25rem;
+    overflow-x: auto;
+    padding-top: 0.2rem;
+    scrollbar-width: thin;
+  }
+  .risk-section-nav a {
+    width: auto;
+    min-height: 2.75rem;
+    white-space: nowrap;
+  }
+  .risk-section-nav a:focus-visible {
+    outline: 2px solid var(--spy-orange);
+    outline-offset: -2px;
+  }
+}
+
+@media (max-width: 760px) {
+  .risk-section-nav { width: calc(100% - 1.5rem); }
+}
 .spy-page .spy-kicker, .spy-page .spy-subtitle, .spy-page .spy-date, .spy-page .card-label, .spy-page .chart-note { font-size: .75rem; line-height: 1.55; }
 .spy-page .spy-panel { border-radius: 8px; }
 .spy-page .spy-section-heading p { font-size: .875rem; line-height: 1.5; }
