@@ -17,6 +17,25 @@ const {chromium}=require('@playwright/test');
   assert.doesNotMatch(await page.locator('#dcaStats').innerText(),/NaN|Infinity/);
   const before=await page.locator('#dcaStats').innerText();await page.getByRole('button',{name:'Toggle color theme'}).click();assert.equal(await page.locator('#dcaStats').innerText(),before);
   const dir='audits/model-validation-2026-09-08/remediation-screenshots';fs.mkdirSync(dir,{recursive:true});await page.locator('#dcaStats').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'spy-dca-cash.png')});
+  // A pending/failed valuation fetch must not hold up the market model or DCA.
+  let releaseValuation;
+  const valuationGate = new Promise(resolve => { releaseValuation = resolve; });
+  await page.route('**/data/spy_valuation.json*', async route => {
+    await valuationGate;
+    await route.fulfill({ status: 503, body: 'unavailable' }).catch(() => {});
+  });
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('#dcaRiskThreshold').options.length > 0);
+    assert.match(await page.locator('#vRisk').innerText(), /^\d\.\d{3}$/);
+    assert.match(await page.locator('#vFwdPE').innerText(), /loading EPS|unavailable/);
+    await page.locator('#dcaStrategyToggle [data-val="fixed"]').click();
+    await page.locator('#dcaRunBtn').click();
+    const withoutValuation = await page.locator('#dcaStats .card-value').allTextContents();
+    assert.equal(withoutValuation[2], withoutValuation[3]);
+  } finally { releaseValuation(); }
+  await page.waitForFunction(() => document.getElementById('vFwdPE').dataset.valuationStatus === 'unavailable');
+  assert.doesNotMatch(await page.locator('#vFwdPE').innerText(), /[0-9.]×|NaN|Infinity/);
   // Keep this interaction regression independent of daily market-data refreshes.
   // ABNY's liquidation must contribute no recurring income; QQQI contributes
   // 100 shares * $0.6518 monthly * 12 months = $782.16 annually.
