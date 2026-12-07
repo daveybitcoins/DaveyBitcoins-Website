@@ -466,11 +466,19 @@ const checks = [
       if (await page.locator('#risk-oscillator, #riskCanvas, #downside-scenarios, #pe-projections').count()) {
         throw new Error('Removed SPY sections should not remain in the dashboard');
       }
-      const currentForwardPE = Number((await page.locator('#vFwdPE').innerText()).match(/forward 12M P\/E: ([0-9.]+)×/i)?.[1]);
-      const displayedSpyPrice = Number((await page.locator('#vPrice').innerText()).replace(/[$,]/g, ''));
-      const expectedForwardPE = displayedSpyPrice * 10 / spyValuation.forward_12m_eps;
-      if (!Number.isFinite(currentForwardPE) || Math.abs(currentForwardPE - expectedForwardPE) > 0.06) {
-        throw new Error(`unexpected current forward P/E ${currentForwardPE}`);
+      await page.waitForFunction(() => ['fresh', 'stale', 'invalid', 'unavailable'].includes(document.getElementById('vFwdPE')?.dataset.valuationStatus));
+      const forwardPE = await page.locator('#vFwdPE').innerText();
+      const valuationAge = Math.floor(Date.now() / 864e5) - Math.floor(Date.parse(spyValuation.as_of + 'T00:00:00Z') / 864e5);
+      if (!forwardPE.includes(spyValuation.as_of)) throw new Error('Forward P/E must show its EPS report date');
+      if (valuationAge > 14) {
+        if (!/unavailable.*stale/i.test(forwardPE) || /[0-9.]×/.test(forwardPE)) throw new Error('Stale EPS must not produce a current P/E');
+      } else {
+        const currentForwardPE = Number(forwardPE.match(/forward 12M P\/E: ([0-9.]+)×/i)?.[1]);
+        const displayedSpyPrice = Number((await page.locator('#vPrice').innerText()).replace(/[$,]/g, ''));
+        const expectedForwardPE = displayedSpyPrice * 10 / spyValuation.forward_12m_eps;
+        if (!Number.isFinite(currentForwardPE) || Math.abs(currentForwardPE - expectedForwardPE) > 0.06) {
+          throw new Error('unexpected current forward P/E ' + currentForwardPE);
+        }
       }
       const removedReturnsPanel = await page.locator('#returnsCanvas').count();
       if (removedReturnsPanel !== 0) throw new Error('forward-return-by-risk-decile panel should be removed');

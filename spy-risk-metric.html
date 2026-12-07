@@ -285,7 +285,7 @@
     <div class="card card-price" style="--glow:rgba(247,147,26,0.5)">
       <div class="card-label">SPY / USD · Model price</div>
       <div class="card-value" id="vPrice" style="font-size:2.4rem;letter-spacing:-2px;font-weight:700;color:var(--text-heading)">—</div>
-      <div id="vFwdPE" style="margin-top:6px;font-size:0.62rem;font-family:'JetBrains Mono',monospace;color:#ffbf63;letter-spacing:1px"></div>
+      <div id="vFwdPE" role="status" style="margin-top:6px;font-size:0.62rem;font-family:'JetBrains Mono',monospace;color:#ffbf63;letter-spacing:1px"></div>
     </div>
     <div class="card risk-card" id="riskCard" style="--glow:#f7931a"><div class="card-label">Market Cycle Risk</div><div class="card-value" id="vRisk" style="--val-color:#f7931a">—</div>
       <div class="current-risk-zone" id="vRiskZone">—</div>
@@ -443,10 +443,64 @@ async function loadCSV(url) {
   return rows.map(r => { const [d,p,tr] = r.split(','); return [d, parseFloat(p), parseFloat(tr)]; }).filter(r => !isNaN(r[1]));
 }
 
+// FactSet Earnings Insight is weekly. Allow one missed week, then suppress
+// the current multiple until a new dated EPS anchor is available.
 async function loadValuation(url) {
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error('Valuation data HTTP ' + resp.status);
-  return resp.json();
+  try {
+    const resp = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+
+function valuationFreshness(valuation, now = Date.now()) {
+  if (valuation === undefined) return { status: 'loading' };
+  if (valuation === null) return { status: 'unavailable' };
+  const asOf = valuation.as_of;
+  const eps = valuation.forward_12m_eps;
+  if (typeof asOf !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(asOf) ||
+      !Number.isFinite(eps) || eps <= 0) return { status: 'invalid' };
+  const reportMs = Date.parse(asOf + 'T00:00:00Z');
+  if (!Number.isFinite(reportMs) || new Date(reportMs).toISOString().slice(0, 10) !== asOf) {
+    return { status: 'invalid' };
+  }
+  const ageDays = Math.floor(now / 864e5) - Math.floor(reportMs / 864e5);
+  if (ageDays < 0) return { status: 'invalid' };
+  return { status: ageDays > 14 ? 'stale' : 'fresh', asOf, eps, ageDays };
+}
+
+function renderForwardPE(price, valuation, now = Date.now()) {
+  const el = document.getElementById('vFwdPE');
+  if (!el) return;
+  const state = valuationFreshness(valuation, now);
+  const prefix = 'Approx. forward 12M P/E: ';
+  const dated = state.asOf ? 'EPS as of ' + state.asOf + ' (' + state.ageDays + ' days old)' : '';
+  const multiple = price * 10 / state.eps;
+  el.dataset.valuationStatus = state.status;
+  if (state.status === 'fresh' && Number.isFinite(price) && price > 0 && Number.isFinite(multiple)) {
+    el.textContent = prefix + multiple.toFixed(1) + '× · $' + state.eps.toFixed(2) + ' ' + dated;
+  } else if (state.status === 'stale') {
+    el.textContent = prefix + 'unavailable · stale ' + dated;
+  } else if (state.status === 'loading') {
+    el.textContent = prefix + 'loading EPS…';
+  } else if (state.status === 'invalid') {
+    el.textContent = prefix + 'unavailable · invalid EPS or report date';
+  } else if (state.status === 'fresh') {
+    el.textContent = prefix + 'unavailable · invalid price';
+  } else {
+    el.textContent = prefix + 'unavailable · valuation data could not be loaded';
+  }
+}
+
+function attachValuation(context, promise) {
+  // A delayed response must use the latest accepted quote, not the saved price.
+  return promise.then(valuation => {
+    if (liveRiskContext !== context) return;
+    context.valuation = valuation;
+    renderForwardPE(context.price, context.valuation);
+  });
 }
 
 function upperBound(values, target) {
@@ -708,13 +762,14 @@ function riskForCurrentPrice(price, last, weekly) {
 }
 function applyCurrentQuote(data) {
   if (!liveRiskContext) return false;
-  const { last, weekly, fwd12mEPS } = liveRiskContext;
+  const { last, weekly } = liveRiskContext;
   if (data.t < liveRiskContext.timestamp || data.t * 1000 < last.ms) return false;
   const score = riskForCurrentPrice(data.c, last, weekly);
   if (!Number.isFinite(score)) return false;
   liveRiskContext.timestamp = data.t;
   document.getElementById('vPrice').textContent = '$' + data.c.toLocaleString(undefined, {maximumFractionDigits:2});
-  document.getElementById('vFwdPE').textContent = 'Approx. forward 12M P/E: ' + (data.c * 10 / fwd12mEPS).toFixed(1) + '×';
+  liveRiskContext.price = data.c;
+  renderForwardPE(data.c, liveRiskContext.valuation);
   const risk = document.getElementById('vRisk');
   risk.textContent = score.toFixed(3);
   risk.dataset.risk200w = score.toFixed(3);
@@ -730,17 +785,12 @@ function applyCurrentQuote(data) {
 // ====== MAIN ======
 async function main() {
   const bust = Date.now();
-  const [rawSPY, rawVIX, loadedValuation] = await Promise.all([
+  // Valuation is optional and must not delay the independent market model.
+  const valuationPromise = loadValuation('data/spy_valuation.json?v='+bust);
+  const [rawSPY, rawVIX] = await Promise.all([
     loadCSV('data_spy.csv?v='+bust),
-    loadCSV('data_vix.csv?v='+bust),
-    loadValuation('data/spy_valuation.json?v='+bust).catch(function() { return null; })
+    loadCSV('data_vix.csv?v='+bust)
   ]);
-  const valuation = loadedValuation || {
-    as_of: '2026-09-04', source: 'FactSet Earnings Insight', source_url: '',
-    forward_12m_eps: 397.32, actual_year: 2025, actual_eps: 271.23,
-    current_year: 2026, current_year_growth_pct: 31.5, current_year_eps: 356.67,
-    next_year: 2027, next_year_growth_pct: 15.0, next_year_eps: 410.17
-  };
 
   // Fetch live price via Cloudflare Worker proxy
   const live = false; // Render saved model data immediately; quotes refresh independently.
@@ -763,16 +813,9 @@ async function main() {
 
   // Dashboard
   document.getElementById('vPrice').textContent = '$' + last.price.toLocaleString(undefined,{maximumFractionDigits:2});
-  // This anchor is refreshed weekly from FactSet Earnings Insight. Keep a
-  // conservative fallback so the rest of the dashboard still renders if the
-  // JSON request is temporarily unavailable.
-  var fwd12mEPS = Number.isFinite(Number(valuation.forward_12m_eps))
-    ? Number(valuation.forward_12m_eps)
-    : 397.32;
-  liveRiskContext = { last, weekly, fwd12mEPS, timestamp: 0 };
-  var spxEstimate = last.price * 10;
-  var fwdPE = (spxEstimate / fwd12mEPS).toFixed(1);
-  document.getElementById('vFwdPE').textContent = 'Approx. forward 12M P/E: ' + fwdPE + '×';
+  liveRiskContext = { last, weekly, price: last.price, valuation: undefined, timestamp: 0 };
+  renderForwardPE(last.price, liveRiskContext.valuation);
+  void attachValuation(liveRiskContext, valuationPromise);
   const hd = document.getElementById('headerDate');
   hd.innerHTML = '<span style="width:6px;height:6px;background:#58c56f;border-radius:50%;flex-shrink:0;animation:pulse 2s infinite;display:inline-block"></span> as of ' + last.date + ' · Model uses saved data';
   const riskValue = document.getElementById('vRisk');
@@ -1645,6 +1688,8 @@ async function refreshLiveQuote() {
   if (document.visibilityState === 'hidden') return;
   const hd = document.getElementById('headerDate');
   if (!hd) return;
+  // Recheck the report age even if the live quote fails.
+  if (liveRiskContext) renderForwardPE(liveRiskContext.price, liveRiskContext.valuation);
   const modelDate = hd.dataset.modelDate || hd.textContent.trim();
   hd.dataset.modelDate = modelDate;
   try {

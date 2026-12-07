@@ -159,7 +159,7 @@ test('live quotes update risk and price together without changing historical sig
   const last = model.pts.at(-1);
   const before = JSON.stringify(model);
   const live = vm.createContext({ document, model, last, riskGradientColor: () => 'orange', renderRiskScale: () => {} });
-  vm.runInContext(extract('upperBound') + '\n' + extract('riskForCurrentPrice') + '\n' + extract('applyCurrentQuote') + '\nlet liveRiskContext = { last, weekly: model.weekly, fwd12mEPS: 397.32, timestamp: 0 };', live);
+  vm.runInContext(extract('upperBound') + '\n' + extract('riskForCurrentPrice') + '\n' + extract('valuationFreshness') + '\n' + extract('renderForwardPE') + '\n' + extract('applyCurrentQuote') + '\nlet liveRiskContext = { last, weekly: model.weekly, price: last.price, valuation: null, timestamp: 0 };', live);
   const timestamp = last.ms / 1000 + 3600;
   assert.equal(live.applyCurrentQuote({ c: last.ma200W * 0.5, t: timestamp }), true);
   const low = Number(elements.get('vRisk').textContent);
@@ -171,3 +171,94 @@ test('live quotes update risk and price together without changing historical sig
   assert.equal(elements.get('vPrice').textContent, displayedPrice);
   assert.equal(JSON.stringify(model), before);
 });
+
+function valuationHarness(path, fetch = async () => { throw new Error('offline'); }) {
+  const engine = fs.readFileSync(path, 'utf8');
+  const elements = new Map();
+  const document = { getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { dataset: {}, style: { setProperty() {} } });
+    return elements.get(id);
+  } };
+  const live = vm.createContext({ document, fetch, AbortSignal, riskGradientColor: () => 'orange', renderRiskScale: () => {} });
+  const start = engine.indexOf('async function loadValuation(');
+  const end = engine.indexOf('function upperBound(', start);
+  const quoteStart = engine.indexOf('function applyCurrentQuote(');
+  const quoteEnd = engine.indexOf('// ====== MAIN ======', quoteStart);
+  assert.ok(start >= 0 && end > start && quoteStart >= 0 && quoteEnd > quoteStart);
+  vm.runInContext(engine.slice(start, end) + '\n' + engine.slice(quoteStart, quoteEnd) +
+    '\nlet liveRiskContext; function setContext(context) { liveRiskContext = context; } function riskForCurrentPrice() { return 0.5; }', live);
+  return { live, elements };
+}
+const decemberAnchor = { as_of: '2026-12-04', forward_12m_eps: 423.20 };
+const decemberNow = Date.parse('2026-12-06T12:00:00Z');
+for (const path of ['spy-risk-metric.html', 'spy-risk-engine.js']) {
+  test(path + ': dated current EPS and stale/invalid input suppression', () => {
+    const { live, elements } = valuationHarness(path);
+    live.renderForwardPE(740, decemberAnchor, decemberNow);
+    const el = elements.get('vFwdPE');
+    assert.equal(el.dataset.valuationStatus, 'fresh');
+    assert.match(el.textContent, /17\.5×.*\$423\.20 EPS as of 2026-12-04/);
+    live.renderForwardPE(740, { as_of: '2026-09-04', forward_12m_eps: 397.32 }, decemberNow);
+    assert.equal(el.dataset.valuationStatus, 'stale');
+    assert.match(el.textContent, /unavailable.*stale EPS as of 2026-09-04/);
+    assert.doesNotMatch(el.textContent, /[\d.]×|NaN|Infinity/);
+    for (const value of [null, 0, -1, '', '423.20', undefined, NaN, Infinity, true]) {
+      live.renderForwardPE(740, { ...decemberAnchor, forward_12m_eps: value }, decemberNow);
+      assert.equal(el.dataset.valuationStatus, 'invalid');
+      assert.doesNotMatch(el.textContent, /[\d.]×|NaN|Infinity/);
+    }
+    for (const as_of of [undefined, '', '2026-11-31', '2026-12-07', 'not-a-date']) {
+      live.renderForwardPE(740, { ...decemberAnchor, as_of }, decemberNow);
+      assert.equal(el.dataset.valuationStatus, 'invalid');
+    }
+    assert.equal(live.valuationFreshness(decemberAnchor, Date.parse('2026-12-18T23:59:59Z')).status, 'fresh');
+    assert.equal(live.valuationFreshness(decemberAnchor, Date.parse('2026-12-19T00:00:00Z')).status, 'stale');
+    for (const price of [0, -1, NaN, Infinity]) {
+      live.renderForwardPE(price, decemberAnchor, decemberNow);
+      assert.match(el.textContent, /unavailable/);
+      assert.doesNotMatch(el.textContent, /[\d.]×|NaN|Infinity/);
+    }
+  });
+  test(path + ': HTTP, network, abort and JSON failures suppress P/E', async () => {
+    for (const fetch of [
+      async () => ({ ok: false, status: 503 }),
+      async () => { throw new Error('network'); },
+      async () => { throw new Error('TimeoutError'); },
+      async () => ({ ok: true, json: async () => { throw new SyntaxError('bad JSON'); } }),
+    ]) {
+      const { live, elements } = valuationHarness(path, fetch);
+      assert.equal(await live.loadValuation('/valuation.json'), null);
+      live.renderForwardPE(740, null, decemberNow);
+      assert.equal(elements.get('vFwdPE').dataset.valuationStatus, 'unavailable');
+      assert.doesNotMatch(elements.get('vFwdPE').textContent, /[\d.]×|NaN|Infinity/);
+    }
+    const { live } = valuationHarness(path, async (url, options) => {
+      assert.equal(options.cache, 'no-store');
+      assert.ok(options.signal instanceof AbortSignal);
+      return { ok: true, json: async () => decemberAnchor };
+    });
+    assert.equal((await live.loadValuation('/valuation.json')).forward_12m_eps, 423.20);
+  });
+  test(path + ': pending/failed EPS does not block quote updates; late EPS uses latest price', async () => {
+    const { live, elements } = valuationHarness(path);
+    const last = { ms: 0, ma200W: 500, signalWeekMs: 0 };
+    const context = { last, weekly: [], timestamp: 0, price: 740, valuation: undefined };
+    live.setContext(context);
+    let resolve;
+    const pending = live.attachValuation(context, new Promise(r => { resolve = r; }));
+    assert.equal(live.applyCurrentQuote({ c: 750, t: 1 }), true);
+    assert.equal(elements.get('vFwdPE').dataset.valuationStatus, 'loading');
+    assert.match(elements.get('vPrice').textContent, /750/);
+    assert.equal(elements.get('vRisk').textContent, '0.500');
+    resolve({ ...decemberAnchor, as_of: new Date().toISOString().slice(0, 10) });
+    await pending;
+    assert.match(elements.get('vFwdPE').textContent, /17\.7×/);
+    assert.equal(live.applyCurrentQuote({ c: 760, t: 2 }), true);
+    assert.match(elements.get('vFwdPE').textContent, /18\.0×/);
+    await live.attachValuation(context, Promise.resolve(null));
+    assert.equal(live.applyCurrentQuote({ c: 770, t: 3 }), true);
+    assert.equal(elements.get('vFwdPE').dataset.valuationStatus, 'unavailable');
+    assert.doesNotMatch(elements.get('vFwdPE').textContent, /[\d.]×|NaN|Infinity/);
+    assert.match(elements.get('vPrice').textContent, /770/);
+  });
+}
