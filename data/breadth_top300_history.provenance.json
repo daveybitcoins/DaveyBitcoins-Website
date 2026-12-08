@@ -917,6 +917,11 @@
       "date": "2026-12-04",
       "snapshot": "csv/Weekly EMA Values_2026-12-04.csv",
       "sha256": "e40f30ce3244951ad43ce05e8be1f9ccb4aaa1db1423e58bf5ec094935dce3f5"
+    },
+    {
+      "date": "2026-12-07",
+      "snapshot": "csv/Weekly EMA Values_2026-12-07.csv",
+      "sha256": "9b96b3e007170529769e3f6e0700079bff0eb835c5f72054e2d7f09baa497c6f"
     }
   ]
 }
