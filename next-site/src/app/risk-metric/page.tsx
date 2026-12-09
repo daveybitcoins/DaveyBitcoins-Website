@@ -447,10 +447,10 @@ export default function BitcoinRiskMetricPage() {
         <section className="spy-panel risk-lows-wrap" id="historical-lows">
           <div className="spy-section-heading">
             <div>
-              <h2>Historical Risk Lows — Accumulation Opportunities</h2>
+              <h2>Historical Price Lows — Accumulation Opportunities</h2>
             </div>
             <p>
-              Selected cycle lows with the model reading and subsequent
+              Lowest daily closes in selected periods, with the model reading for that date and subsequent
               one-, two-, and three-year returns.
             </p>
           </div>
@@ -557,7 +557,7 @@ export default function BitcoinRiskMetricPage() {
 
         <p className="spy-footer">Educational tools only · Not financial advice</p>
       </div>
-      <Script src="/btc-risk-engine.js?v=20261209-fed-rate-hike-scare" strategy="afterInteractive" />
+      <Script src="/btc-risk-engine.js?v=20261209-period-price-lows" strategy="afterInteractive" />
     </main>
   );
 }

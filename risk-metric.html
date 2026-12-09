@@ -434,7 +434,7 @@
     </table>
   </div>
   <div class="risk-lows-wrap" id="historical-lows">
-    <h4>Historical Risk Lows — Accumulation Opportunities</h4>
+    <h4>Historical Price Lows — Accumulation Opportunities</h4>
     <table class="risk-lows-table" id="riskLowsTable">
       <thead>
         <tr><th>Date</th><th>Event</th><th>BTC Price</th><th>Risk Level</th><th>1Y Return</th><th>2Y Return</th><th>3Y Return</th></tr>
@@ -1342,7 +1342,7 @@ async function main() {
       "2012-06": { label: "Post-2011 bubble low", lowPrice: 5.21, info: "Extended bear market bottom. Bitcoin traded sideways for months before the next halving cycle ignited the 2013 rally to $1,100." },
       "2015-01": { label: "Post Mt. Gox bear bottom", lowPrice: 171.51, info: "Mt. Gox exchange collapsed in Feb 2014, losing 850K BTC. Bitcoin fell 86% from $1,100 to $170. Confidence in crypto infrastructure shattered." },
       "2015-08": { label: "Post Mt. Gox bear bottom", lowPrice: 211.08, info: "Final capitulation of the 2014-15 bear market. Bitcoin consolidated before beginning the rally that would lead to the 2017 $20K peak." },
-      "2018-12": { label: "2018 bear market bottom", lowPrice: 3191.30, info: "ICO bubble burst, 85% drawdown from $20K peak. SEC crackdowns, BCH hash wars, and exhausted retail interest marked peak despair." },
+      "2018-12": { label: "Fed Rate Hike scare", lowPrice: 3191.30, info: "Bitcoin reached its cycle closing low during the 2018 Fed tightening cycle and crypto-market selloff. The Fed paused rate hikes in January 2019." },
       "2019-01": { label: "Fed Rate Hike scare", lowPrice: 3391.02, info: "Following four Fed rate hikes in 2018, Bitcoin consolidated near its cycle lows. On January 30, 2019, the Fed held rates steady and signaled patience on further adjustments." },
       "2019-02": { label: "Fed Rate Hike scare", lowPrice: 3394.22, info: "Bitcoin retested its cycle lows after the Fed's January pause. The macro backdrop shifted from 2018 rate hikes toward a more patient policy stance ahead of the 2019 recovery." },
       "2020-03": { label: "COVID-19 crash", lowPrice: 4860.35, info: "Global pandemic liquidity crisis. Bitcoin crashed 50% in 2 days to $3,800 as all assets were sold. Fed stimulus ignited the bull run to $69K." },
@@ -1365,7 +1365,7 @@ async function main() {
       return null;
     }
 
-    function findRiskLows(data) {
+    function findHistoricalClosingLows(data) {
       const PEAK_THRESH = 0.65;
       const VALLEY_MAX = 0.35;
       const MIN_SEGMENT = 120;
@@ -1392,8 +1392,13 @@ async function main() {
         var start = seg[0], end = seg[1];
         if (end - start < MIN_SEGMENT) return;
         var minIdx = start;
-        for (var i = start; i <= end; i++) { if (data[i].riskCombo < data[minIdx].riskCombo) minIdx = i; }
-        if (data[minIdx].riskCombo < VALLEY_MAX) lows.push({ _idx: minIdx });
+        var minRisk = Infinity;
+        // Keep the same qualifying periods, but select each period's lowest close.
+        for (var i = start; i <= end; i++) {
+          if (data[i].price < data[minIdx].price) minIdx = i;
+          minRisk = Math.min(minRisk, data[i].riskCombo);
+        }
+        if (minRisk < VALLEY_MAX) lows.push({ _idx: minIdx });
       });
       return lows.map(function(l) { return Object.assign({}, data[l._idx], { _idx: l._idx }); });
     }
@@ -1415,7 +1420,7 @@ async function main() {
       });
     }
 
-    let lows = findRiskLows(pts);
+    let lows = findHistoricalClosingLows(pts);
     let latest52WeekLow = findLatest52WeekClosingLow(pts);
     if (latest52WeekLow) {
       lows = lows.filter(low => dateMs(low.date) < latest52WeekLow._windowStartMs);
