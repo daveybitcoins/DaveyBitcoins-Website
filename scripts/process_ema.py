@@ -35,6 +35,10 @@ BTC_CSV = os.path.join(PROJECT_DIR, "data.csv")
 
 CROSSOVER_THRESHOLD = 1.0  # percent
 TOP_N = 300  # Filter to top N stocks by market cap
+BREADTH_FIELDS = (
+    ("above_5d", "sma5"), ("above_20d", "sma20"),
+    ("above_50d", "sma50"), ("above_200d", "sma200"),
+)
 
 
 def is_common_stock(ticker):
@@ -405,33 +409,33 @@ def _exchange_sessions(start, end):
 
 
 
-def build_breadth_context(stocks, data_date, snapshot_path=None, now=None):
-    """Calculate market breadth: % of stocks above each daily SMA."""
-    sma_fields = [
-        ("above_5d", "sma5"),
-        ("above_20d", "sma20"),
-        ("above_50d", "sma50"),
-        ("above_200d", "sma200"),
-    ]
+def select_top_stocks(stocks):
+    return sorted(
+        (s for s in stocks if is_common_stock(s["symbol"])),
+        key=lambda s: s["mkt_cap_b"], reverse=True,
+    )[:TOP_N]
 
-    totals = {key: {"above": 0, "valid": 0} for key, _ in sma_fields}
 
-    for s in stocks:
-        for key, field in sma_fields:
-            sma_val = s.get(field)
-            if sma_val is not None:
+def measure_breadth(stocks):
+    totals = {key: {"above": 0, "valid": 0} for key, _ in BREADTH_FIELDS}
+    for stock in stocks:
+        for key, field in BREADTH_FIELDS:
+            value = stock.get(field)
+            if value is not None and math.isfinite(value) and value > 0:
                 totals[key]["valid"] += 1
-                if s["price"] > sma_val:
+                if stock["price"] > value:
                     totals[key]["above"] += 1
+    current = {
+        key: round(t["above"] / t["valid"] * 100, 1) if t["valid"] else None
+        for key, t in totals.items()
+    }
+    return current, {key: t["valid"] for key, t in totals.items()}
 
-    # Current readings
-    current = {}
-    for key, _ in sma_fields:
-        t = totals[key]
-        current[key] = round(t["above"] / t["valid"] * 100, 1) if t["valid"] > 0 else None
 
-    # Append to history CSV (dedup on date)
-    _append_breadth_history(data_date, current, snapshot_path, now)
+def build_breadth_context(stocks, data_date, snapshot_path=None, now=None, capture=None):
+    """Calculate market breadth: % of stocks above each daily SMA."""
+    current, counts = measure_breadth(stocks)
+    _append_breadth_history(data_date, current, snapshot_path, now, capture=capture)
 
     # Load history and compute historical stats
     history = [row for row in _load_breadth_history() if row["date"] <= data_date]
@@ -440,7 +444,8 @@ def build_breadth_context(stocks, data_date, snapshot_path=None, now=None):
     return {
         **current,
         "total_stocks": len(stocks),
-        "valid_counts": {key: t["valid"] for key, t in totals.items()},
+        "valid_counts": counts,
+        **({"verified_session": data_date, "captured_at": capture["captured_at"]} if capture else {}),
         "history_basis": "Retained top-300 snapshot universe; legacy mixed-universe history excluded. Dates are snapshot dates, not independently verified vendor close timestamps.",
         "stats": stats,
         "guidance": _compute_breadth_guidance(history, current, data_date),
@@ -683,7 +688,7 @@ def _compute_forward_returns(history, current, fields, indicator_zones):
     return results
 
 
-def _append_breadth_history(data_date, current, snapshot_path=None, now=None):
+def _append_breadth_history(data_date, current, snapshot_path=None, now=None, capture=None):
     """Append today's breadth reading to history CSV, deduplicating on date."""
     if data_date > last_completed_session(now) or data_date not in _exchange_sessions(data_date, data_date):
         return  # Do not turn weekend/holiday snapshots into trading observations.
@@ -699,7 +704,7 @@ def _append_breadth_history(data_date, current, snapshot_path=None, now=None):
                     rows.append(row)
 
     # Guard: don't append data older than latest existing entry
-    if rows and data_date < rows[-1]["date"]:
+    if not capture and rows and data_date < rows[-1]["date"]:
         print(f"WARNING: Skipping breadth append — {data_date} is older than latest ({rows[-1]['date']})")
         return
 
@@ -743,6 +748,7 @@ def _append_breadth_history(data_date, current, snapshot_path=None, now=None):
             "date": data_date,
             "snapshot": os.path.relpath(snapshot_path, PROJECT_DIR),
             "sha256": digest,
+            **({key: capture[key] for key in ("captured_at", "valid_counts", "total_stocks")} if capture else {}),
         })
         manifest["sources"].sort(key=lambda source: source["date"])
     else:
@@ -1202,8 +1208,24 @@ def _write_output(output):
 def main(argv=None, now=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--btc-only", action="store_true", help="Keep the completed equity snapshot unchanged")
+    parser.add_argument("--verified-capture", help="Verified capture manifest in the scanner CSV directory")
     args = parser.parse_args(argv)
+    if args.verified_capture and args.btc_only:
+        parser.error("--verified-capture and --btc-only cannot be combined")
     now = utc_now(now)
+    capture = None
+    csv_path = None
+    if args.verified_capture:
+        if __package__:
+            from .breadth_capture import verify_package
+        else:
+            from breadth_capture import verify_package
+        capture, package_source = verify_package(args.verified_capture, now)
+        csv_path = os.path.join(CSV_DIR, package_source.name)
+        with open(csv_path, "rb") as source:
+            if hashlib.sha256(source.read()).hexdigest() != capture["sha256"]:
+                raise ValueError("Installed snapshot does not match verified capture")
+
     completed = last_completed_session(now)
     existing = {}
     if os.path.exists(OUTPUT_FILE):
@@ -1233,24 +1255,21 @@ def main(argv=None, now=None):
         return
 
     # Also repair a legacy weekend/future-dated payload from a retained snapshot.
-    csv_path = find_latest_csv(now)
+    csv_path = csv_path or find_latest_csv(now)
     data_date = extract_date_from_filename(csv_path)
     print(f"Processing: {os.path.basename(csv_path)}")
 
     all_stocks = parse_csv(csv_path)
     print(f"Parsed {len(all_stocks)} stocks from CSV")
 
-    # Filter out preferred shares, depositary receipts, and foreign OTC tickers.
-    before = len(all_stocks)
-    all_stocks = [s for s in all_stocks if is_common_stock(s["symbol"])]
-    filtered_out = before - len(all_stocks)
-    if filtered_out:
-        print(f"Removed {filtered_out} preferred shares / foreign OTC tickers")
-
-    # Filter to top N by market cap
-    all_stocks.sort(key=lambda s: s["mkt_cap_b"], reverse=True)
-    stocks = all_stocks[:TOP_N]
+    stocks = select_top_stocks(all_stocks)
     print(f"Filtered to top {len(stocks)} by market cap")
+
+    if capture and existing_is_completed and data_date < existing_date:
+        current, _ = measure_breadth(stocks)
+        _append_breadth_history(data_date, current, csv_path, now, capture=capture)
+        print(f"Recovered {data_date} into the archive without replacing {existing_date}")
+        return
 
     # Load index ETF context
     index_context = build_index_context(data_date)
@@ -1289,7 +1308,7 @@ def main(argv=None, now=None):
         "outperformers": build_outperformers(stocks, index_context),
         "sector_heatmap": build_sector_heatmap(stocks),
         "crossover_alerts": build_crossover_alerts(stocks),
-        "breadth_context": build_breadth_context(stocks, data_date, csv_path, now),
+        "breadth_context": build_breadth_context(stocks, data_date, csv_path, now, capture=capture),
     }
 
     if vix_context:

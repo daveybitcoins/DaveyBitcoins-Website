@@ -148,7 +148,7 @@ def require_keys(obj, keys, label):
         fail(f"{label} missing keys: {', '.join(missing)}")
 
 
-def validate_scanner(now=None):
+def validate_scanner(now=None, allow_stale_equities=False):
     data = load_json("data/scanner_data.json")
     require_keys(data, ["meta", "dashboard", "full_scanner", "sector_heatmap"], "scanner_data.json")
 
@@ -245,8 +245,9 @@ def validate_scanner(now=None):
             or meta["date"] not in exchange_sessions(meta["date"], meta["date"])):
         fail("scanner meta.date must be a completed NYSE session")
     # A holiday/weekend cannot make the latest completed session stale.
-    require_fresh_date(meta["date"], "scanner meta.date", SCANNER_MAX_AGE_DAYS,
-                       today=date.fromisoformat(completed))
+    if not allow_stale_equities:
+        require_fresh_date(meta["date"], "scanner meta.date", SCANNER_MAX_AGE_DAYS,
+                           today=date.fromisoformat(completed))
     guidance = data.get("breadth_context", {}).get("guidance")
     if guidance and guidance.get("as_of") != meta["date"]:
         fail("scanner breadth guidance must match scanner meta.date")
@@ -383,7 +384,11 @@ def main():
     parser.add_argument("--scanner", action="store_true", help="validate EMA scanner JSON and breadth CSV")
     parser.add_argument("--dividends", action="store_true", help="validate dividend tracker JSON")
     parser.add_argument("--valuation", action="store_true", help="validate SPY valuation JSON")
+    parser.add_argument("--allow-stale-equities", action="store_true",
+                        help="Check scanner integrity without blocking an independent BTC refresh")
     args = parser.parse_args()
+    if args.allow_stale_equities and not args.scanner:
+        parser.error("--allow-stale-equities requires --scanner")
 
     if not (args.prices or args.scanner or args.dividends or args.valuation):
         args.prices = args.scanner = args.dividends = args.valuation = True
@@ -392,7 +397,7 @@ def main():
         if args.prices:
             validate_prices()
         if args.scanner:
-            validate_scanner()
+            validate_scanner(allow_stale_equities=args.allow_stale_equities)
         if args.dividends:
             validate_dividends()
         if args.valuation:
