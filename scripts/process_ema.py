@@ -164,7 +164,10 @@ def parse_csv(filepath):
                 )
                 chg_1m = float(row.get("Performance % 1 month", 0) or 0)
                 chg_ytd = float(row.get("Performance % YTD", 0) or 0)
-                rel_vol = float(row.get("Relative Volume 1 day", 0) or 0)
+                rv = row.get("Relative Volume 1 day")
+                rel_vol = float(rv) if rv not in (None, "") else None
+                if rel_vol is not None and not math.isfinite(rel_vol):
+                    rel_vol = None
 
                 # Daily averages used for individual stock screens
                 def _safe_float(val):
@@ -239,7 +242,7 @@ def parse_csv(filepath):
                     "chg_1w": round(chg_1w, 2),
                     "chg_1m": round(chg_1m, 2),
                     "chg_ytd": round(chg_ytd, 2),
-                    "rel_vol": round(rel_vol, 2),
+                    "rel_vol": round(rel_vol, 2) if rel_vol is not None else None,
                     "signal": signal,
                     "price_vs_8w": price_vs_8w,
                     "price_vs_13w": price_vs_13w,
@@ -310,7 +313,9 @@ def build_pullbacks(stocks):
     # Classify volume quality
     for s in filtered:
         rv = s.get("rel_vol", 0)
-        if rv < 0.8:
+        if rv is None:
+            s["vol_quality"] = "Vol unavailable"
+        elif rv < 0.8:
             s["vol_quality"] = "Low Vol"
         elif rv > 1.5:
             s["vol_quality"] = "High Vol"
@@ -511,7 +516,9 @@ def build_index_context(data_date=None):
 
         # Classify volume quality
         rv = s.get("rel_vol", 0)
-        if rv < 0.8:
+        if rv is None:
+            vol_quality = "Vol unavailable"
+        elif rv < 0.8:
             vol_quality = "Low Vol"
         elif rv > 1.5:
             vol_quality = "High Vol"
@@ -930,6 +937,8 @@ def main(argv=None, now=None):
     if capture:
         output["meta"]["source_sha256"] = capture["sha256"]
         output["meta"]["captured_at"] = capture["captured_at"]
+        output["meta"]["regular_bar_open"] = capture["regular_bar_open"]
+        output["meta"]["prior_bar_stocks"] = capture["prior_bar_stocks"]
 
     if vix_context:
         output["vix_context"] = vix_context

@@ -147,12 +147,12 @@ def recommendation_to_text(value):
         return "Strong sell"
 
 
-def fetch_data():
+def fetch_data(extra_fields=()):
     """Fetch stock data from TradingView scanner API."""
     print("Fetching data from TradingView scanner API...")
 
     try:
-        count, df = scan_tradingview(API_FIELDS, [
+        count, df = scan_tradingview([*API_FIELDS, *extra_fields], [
             {"left": "market_cap_basic", "operation": "greater", "right": 1_000_000_000},
             {"left": "is_primary", "operation": "equal", "right": True},
             {"left": "exchange", "operation": "in_range", "right": ["NYSE", "NASDAQ", "AMEX", "CBOE"]},
@@ -166,11 +166,13 @@ def fetch_data():
     return df
 
 
-def build_csv_rows(df):
+def build_csv_rows(df, bar_columns=()):
     """Convert API DataFrame to CSV rows matching TradingView export format."""
     rows = []
     skipped = 0
 
+    if bar_columns:
+        df = df.astype(object).where(pd.notna(df), None)
     for _, row in df.iterrows():
         # Extract symbol from ticker (e.g., "NASDAQ:NVDA" → "NVDA")
         ticker = row.get("ticker", "")
@@ -192,7 +194,7 @@ def build_csv_rows(df):
             "Price - Currency": "USD",
             "Price Change % 1 day": row.get("change", 0) or 0,
             "Volume 1 day": int(row.get("volume", 0) or 0),
-            "Relative Volume 1 day": row.get("relative_volume", 0) or 0,
+            "Relative Volume 1 day": row.get("relative_volume"),
             "Market capitalization": row.get("market_cap_basic", 0) or 0,
             "Market capitalization - Currency": "USD",
             "Sector": (row.get("sector", "") or "").capitalize(),
@@ -211,6 +213,9 @@ def build_csv_rows(df):
             "EPS Forecast Next FY": row.get("earnings_per_share_forecast_next_fy", "") or "",
             "EPS Growth YoY TTM": row.get("earnings_per_share_diluted_yoy_growth_ttm", "") or "",
         }
+        for field in bar_columns:
+            value = row.get(field)
+            csv_row[field] = int(value) if pd.notna(value) else ""
         rows.append(csv_row)
 
     if skipped:
@@ -219,11 +224,11 @@ def build_csv_rows(df):
     return rows
 
 
-def write_csv(rows, filepath):
+def write_csv(rows, filepath, extra_columns=()):
     """Write rows to CSV file."""
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
     with open(filepath, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+        writer = csv.DictWriter(f, fieldnames=[*CSV_COLUMNS, *extra_columns])
         writer.writeheader()
         writer.writerows(rows)
     print(f"  Wrote {len(rows)} stocks to {os.path.basename(filepath)}")
@@ -232,18 +237,18 @@ def write_csv(rows, filepath):
 INDEX_TICKERS = ["SPY", "QQQ"]
 
 
-def fetch_index_data():
+def fetch_index_data(extra_fields=()):
     """Fetch index ETF data (SPY, QQQ) from TradingView scanner API,
     falling back to yfinance if TradingView returns nothing."""
     print("Fetching index ETF data (SPY, QQQ)...")
 
-    count, df = scan_tradingview(API_FIELDS, [
+    count, df = scan_tradingview([*API_FIELDS, *extra_fields], [
         {"left": "name", "operation": "in_range", "right": INDEX_TICKERS},
     ], 10)
 
     print(f"  API returned {len(df)} index ETFs")
 
-    if len(df) == 0:
+    if len(df) == 0 and not extra_fields:
         print("  TradingView returned 0 — falling back to yfinance...")
         df = _fetch_index_yfinance()
 
@@ -362,6 +367,10 @@ def fetch_vix_data(date_str):
         hist = vix.history(period="5d")
         if hist.empty:
             print("  Warning: No VIX data returned")
+            return
+        hist = hist.loc[hist.index.strftime("%Y-%m-%d") <= date_str]
+        if hist.empty or hist.index[-1].strftime("%Y-%m-%d") != date_str:
+            print(f"  Warning: No dated VIX bar for {date_str}")
             return
         last_close = float(hist["Close"].iloc[-1])
         prev_close = float(hist["Close"].iloc[-2]) if len(hist) >= 2 else last_close

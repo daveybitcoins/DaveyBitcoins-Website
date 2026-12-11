@@ -11,12 +11,12 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from . import fetch_ema, process_ema
-    from .market_sessions import equity_fetch_session, last_completed_session, utc_now
+    from . import fetch_ema, process_ema, scanner_bars
+    from .market_sessions import last_completed_session, utc_now
 else:
     import fetch_ema
     import process_ema
-    from market_sessions import equity_fetch_session, last_completed_session, utc_now
+    from market_sessions import last_completed_session, utc_now
 
 MANIFEST = "capture.json"
 
@@ -29,7 +29,7 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def get_coverage(path):
+def get_coverage(path, session):
     stocks = process_ema.select_top_stocks(process_ema.parse_csv(path))
     if (
         len(stocks) != process_ema.TOP_N
@@ -37,7 +37,21 @@ def get_coverage(path):
         or any(not math.isfinite(s["price"]) or s["price"] <= 0 for s in stocks)
     ):
         raise ValueError("Stock scan needs 300 distinct eligible stocks with valid prices")
-    return {"total_stocks": len(stocks)}
+    with Path(path).open(newline="", encoding="utf-8") as handle:
+        rows = {}
+        selected = {s["symbol"] for s in stocks}
+        for row in csv.DictReader(handle):
+            if row["Symbol"] in selected:
+                if row["Symbol"] in rows:
+                    raise ValueError("Duplicate source row for a selected stock")
+                rows[row["Symbol"]] = row
+    expected = str(scanner_bars.utc_open(session))
+    invalid = [symbol for symbol in sorted(selected) if rows[symbol].get(scanner_bars.BAR_TIME) != expected
+               or rows[symbol].get(scanner_bars.BAR_OFFSET) not in {"0", "1"}]
+    if invalid:
+        raise ValueError(f"{len(invalid)} selected stocks lack a dated regular bar for {session}: {', '.join(invalid[:10])}")
+    return {"total_stocks": len(stocks), "regular_bar_open": int(expected),
+            "prior_bar_stocks": sum(row[scanner_bars.BAR_OFFSET] == "1" for row in rows.values())}
 
 
 def saved_meta():
@@ -54,23 +68,25 @@ def published(day):
 
 def capture(directory, clock=utc_now):
     started = clock()
-    session = equity_fetch_session(started)
+    session = scanner_bars.ready_session(started)
     if not session or published(session):
         print(f"No new equity capture required (session: {session})")
         return None
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / stock_name(session)
-    rows = fetch_ema.build_csv_rows(fetch_ema.fetch_data())
+    bar_columns = (scanner_bars.BAR_TIME, scanner_bars.BAR_OFFSET)
+    df = scanner_bars.snapshots(fetch_ema.fetch_data(scanner_bars.DATES_AND_LOOKBACKS), session)
+    rows = fetch_ema.build_csv_rows(df, bar_columns)
     captured = clock()
-    if equity_fetch_session(captured) != session:
-        raise ValueError("Stock response arrived outside the intended session's capture window")
-    fetch_ema.write_csv(rows, str(path))
+    if scanner_bars.ready_session(captured) != session:
+        raise ValueError("Most recently completed session changed during capture")
+    fetch_ema.write_csv(rows, str(path), bar_columns)
     metadata = {
         "session": session,
         "captured_at": captured.isoformat(),
         "sha256": digest(path),
-        **get_coverage(path),
+        **get_coverage(path, session),
     }
     (directory / MANIFEST).write_text(json.dumps(metadata, indent=2) + "\n")
     return session
@@ -82,12 +98,12 @@ def verify_package(manifest_path, now=None):
     manifest = json.loads(manifest_path.read_text())
     session = manifest["session"]
     captured = utc_now(datetime.fromisoformat(manifest["captured_at"]))
-    if captured > now or equity_fetch_session(captured) != session:
+    if captured > now or scanner_bars.ready_session(captured) != session:
         raise ValueError("Capture timestamp does not match a completed equity session")
     path = manifest_path.parent / stock_name(session)
     if digest(path) != manifest["sha256"]:
         raise ValueError("Stock scan checksum mismatch")
-    coverage = get_coverage(path)
+    coverage = get_coverage(path, session)
     if any(manifest[key] != value for key, value in coverage.items()):
         raise ValueError("Stock scan coverage does not match manifest")
     return manifest, path
@@ -95,19 +111,24 @@ def verify_package(manifest_path, now=None):
 
 def capture_context(directory, session, clock=utc_now):
     """Optional same-session scanner context, kept out of the critical capture."""
-    if equity_fetch_session(clock()) != session:
+    if scanner_bars.ready_session(clock()) != session:
         return
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    rows = fetch_ema.build_csv_rows(fetch_ema.fetch_index_data())
-    if rows and equity_fetch_session(clock()) == session:
-        fetch_ema.write_csv(rows, str(directory / f"Index_ETFs_{session}.csv"))
-    if equity_fetch_session(clock()) == session:
-        # Legacy VIX quote is auxiliary and is never part of stock validation.
-        fetch_ema.CSV_DIR = str(directory)
-        fetch_ema.fetch_vix_data(session)
-        if equity_fetch_session(clock()) != session:
-            (directory / f"VIX_{session}.json").unlink(missing_ok=True)
+    bar_columns = (scanner_bars.BAR_TIME, scanner_bars.BAR_OFFSET)
+    df = scanner_bars.snapshots(fetch_ema.fetch_index_data(scanner_bars.DATES_AND_LOOKBACKS), session)
+    rows = [row for row in fetch_ema.build_csv_rows(df, bar_columns) if row[scanner_bars.BAR_TIME]]
+    if rows and scanner_bars.ready_session(clock()) == session:
+        fetch_ema.write_csv(rows, str(directory / f"Index_ETFs_{session}.csv"), bar_columns)
+    if scanner_bars.ready_session(clock()) == session:
+        # This call selects the exact requested VIX history date; it does not
+        # relabel an intraday quote from a later day.
+        original = fetch_ema.CSV_DIR
+        try:
+            fetch_ema.CSV_DIR = str(directory)
+            fetch_ema.fetch_vix_data(session)
+        finally:
+            fetch_ema.CSV_DIR = original
 
 
 def publish(directory, now=None):
