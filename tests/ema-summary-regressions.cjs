@@ -9,7 +9,6 @@ function render(data, script) {
   source = source.slice(0, source.indexOf('    // === START ===')) + `
     refreshLivePrices = () => {};
     renderIndexCard = () => '';
-    renderBreadthCard = () => '';
     DATA = globalThis.fixture;
     renderIndexHeader();
     renderDashboard();

@@ -63,7 +63,7 @@ class ValidateDataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "data").mkdir()
-            today = datetime.now(timezone.utc).date()
+            today = date(2026, 12, 11)
             rows = [self.scanner_row(index) for index in range(100)]
             rows[-1]["price"] = "not-a-number"
             scanner = {
@@ -75,32 +75,10 @@ class ValidateDataTests(unittest.TestCase):
             (root / "data" / "scanner_data.json").write_text(
                 json.dumps(scanner), encoding="utf-8"
             )
-            self.write_breadth_history(root, today)
 
             with mock.patch.object(validate_data, "ROOT_DIR", str(root)):
                 with self.assertRaisesRegex(ValueError, "row 100 invalid price"):
-                    validate_data.validate_scanner()
-
-    def test_scanner_requires_matching_breadth_date(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "data").mkdir()
-            today = datetime.now(timezone.utc).date()
-            rows = [self.scanner_row(index) for index in range(100)]
-            scanner = {
-                "meta": {"date": today.isoformat(), "total_stocks": len(rows)},
-                "dashboard": self.scanner_dashboard(rows),
-                "full_scanner": rows,
-                "sector_heatmap": [],
-            }
-            (root / "data" / "scanner_data.json").write_text(
-                json.dumps(scanner), encoding="utf-8"
-            )
-            self.write_breadth_history(root, today - timedelta(days=7))
-
-            with mock.patch.object(validate_data, "ROOT_DIR", str(root)):
-                with self.assertRaisesRegex(ValueError, "scanner meta.date"):
-                    validate_data.validate_scanner()
+                    validate_data.validate_scanner(now=datetime.fromisoformat("2026-12-11T22:00:00+00:00"))
 
     def test_scanner_session_validation_handles_close_and_long_weekends(self):
         rows = [self.scanner_row(index) for index in range(100)]
@@ -110,8 +88,7 @@ class ValidateDataTests(unittest.TestCase):
             "full_scanner": rows,
             "sector_heatmap": [],
         }
-        with mock.patch.object(validate_data, "load_json", return_value=scanner), \
-                mock.patch.object(validate_data, "validate_breadth_history"):
+        with mock.patch.object(validate_data, "load_json", return_value=scanner):
             with self.assertRaisesRegex(ValueError, "completed NYSE session"):
                 validate_data.validate_scanner(now=datetime.fromisoformat("2026-11-23T01:23:00+00:00"))
             validate_data.validate_scanner(now=datetime.fromisoformat("2026-11-23T21:01:00+00:00"))
@@ -121,10 +98,6 @@ class ValidateDataTests(unittest.TestCase):
             # Tuesday before the close after Labor Day: Friday is still current.
             scanner["meta"]["date"] = "2026-09-04"
             validate_data.validate_scanner(now=datetime.fromisoformat("2026-09-08T15:00:00+00:00"))
-            scanner["breadth_context"] = {"guidance": {"as_of": "2026-09-08"}}
-            with self.assertRaisesRegex(ValueError, "guidance must match"):
-                validate_data.validate_scanner(now=datetime.fromisoformat("2026-09-08T15:00:00+00:00"))
-
     def test_dividends_check_every_payment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -222,32 +195,6 @@ class ValidateDataTests(unittest.TestCase):
             "total": len(rows),
             "signals": [{"signal": "Full Bull", "count": len(rows), "pct": 1.0}],
         }
-
-    @staticmethod
-    def write_breadth_history(root, end_date):
-        path = root / "data" / "breadth_top300_history.csv"
-        fieldnames = [
-            "date",
-            "above_5d",
-            "above_20d",
-            "above_50d",
-            "above_200d",
-        ]
-        with path.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=fieldnames)
-            writer.writeheader()
-            import exchange_calendars as xcals
-            sessions = xcals.get_calendar("XNYS").sessions_in_range(end_date - timedelta(days=180), end_date)[-100:]
-            for session in sessions:
-                writer.writerow(
-                    {
-                        "date": session.strftime("%Y-%m-%d"),
-                        "above_5d": 50,
-                        "above_20d": 50,
-                        "above_50d": 50,
-                        "above_200d": 50,
-                    }
-                )
 
 
 if __name__ == "__main__":

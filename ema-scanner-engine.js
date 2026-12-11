@@ -143,10 +143,6 @@
             ]);
             lastRiskRefreshClose = riskMarketCloseKey(new Date());
             DATA = await scannerResp.json();
-            const preview = DATA.breadth_preview;
-            if (preview?.provisional && preview.as_of > DATA.meta.date) {
-                DATA.breadth_context = preview;
-            }
             document.getElementById("loading").style.display = "none";
             document.getElementById("data-date").innerHTML =
                 `<span class="pill pill-date">Data: ${DATA.meta.date}</span><span class="pill pill-count">${DATA.meta.total_stocks} stocks</span>`;
@@ -440,7 +436,7 @@
 
     async function computeBtcRisk() {
         try {
-            const { bitcoinSnapshot } = await import('/market-models.js?v=264bbacc60fa4efb');
+            const { bitcoinSnapshot } = await import('/market-models.js?v=df9f768feded4898');
             const resp = await fetch('/data.csv?v=' + Date.now());
             if (!resp.ok) throw new Error('BTC history unavailable');
             const raw = (await resp.text()).trim().split('\n').slice(1).map(row => {
@@ -482,7 +478,7 @@
             const response = await fetch(WORKER_URL + '/api/quote?symbol=' + symbol, { signal: AbortSignal.timeout(5000) });
             if (response.ok) quote = await response.json();
         } catch { /* Fall back to the saved weekly signal. */ }
-        const { spySnapshot } = await import('/market-models.js?v=264bbacc60fa4efb');
+        const { spySnapshot } = await import('/market-models.js?v=df9f768feded4898');
         const point = spySnapshot(raw, quote);
         return Object.assign({ risk_combo: point.risk }, classifyRisk(point.risk, symbol));
     }
@@ -962,7 +958,6 @@
         el.innerHTML = `
             ${renderIndexCard()}
 
-            ${renderBreadthCard()}
 
             <div class="stats-row">
                 <div class="stat-box">
@@ -986,213 +981,6 @@
             ${aiHtml}
         `;
     }
-
-    // === MARKET BREADTH ===
-    function renderBreadthGuidance(bc) {
-        const short = bc.above_50d, long = bc.above_200d;
-        const valid = [short, long].every(v => Number.isFinite(v) && v >= 0 && v <= 100);
-        const condition = !valid ? "unavailable" : short === 50 || long === 50 ? "midpoint"
-            : short > 50 ? (long > 50 ? "broad" : "recovery") : (long > 50 ? "caution" : "concern");
-        const states = {
-            broad: ["Broad participation", "Most stocks are above both their medium- and long-term averages.", "var(--green)"],
-            caution: ["Caution — weak short-term participation", "Most stocks are below their 50-day average, while a majority remain above their 200-day average.", "var(--yellow)"],
-            concern: ["Elevated concern — widespread weakness", "Most stocks are below both their 50-day and 200-day averages. Persistence would strengthen this warning.", "var(--red)"],
-            recovery: ["Recovery attempt", "A majority are above their 50-day average, but longer-term participation remains weak. This describes the current mix, not a confirmed upward trend.", "var(--yellow)"],
-            midpoint: ["At the 50% boundary", "At least one measure is evenly split. Watch which side of 50% participation holds over subsequent sessions.", "var(--text-dim)"],
-            unavailable: ["Guidance unavailable", "Valid 50-day and 200-day breadth readings are needed to assess participation.", "var(--text-dim)"],
-        };
-        const [label, description, color] = states[condition];
-        const g = bc.guidance?.as_of === DATA.meta.date && bc.guidance.condition === condition ? bc.guidance : null;
-        const change = field => {
-            const value = g?.change_5_sessions?.[field];
-            return Number.isFinite(value) ? `${value > 0 ? "+" : ""}${value.toFixed(1)} pp` : "Unavailable";
-        };
-        return `<section class="breadth-guidance" aria-labelledby="breadth-guidance-heading">
-            <h3 id="breadth-guidance-heading">Breadth guidance</h3>
-            <p class="breadth-guidance-status" style="color:${color}">${label}</p>
-            <p>${description}</p>
-            <div class="breadth-guidance-metrics">
-                <div><strong>${g?.consecutive_sessions > 0 ? `${g.consecutive_sessions} recorded session${g.consecutive_sessions === 1 ? "" : "s"}` : "History unavailable"}</strong><span>Consecutive sessions in this condition</span></div>
-                <div><strong>${change("above_50d")}</strong><span>50-day breadth · five-session change</span></div>
-                <div><strong>${change("above_200d")}</strong><span>200-day breadth · five-session change</span></div>
-            </div>
-            <p><strong>Watch for deterioration:</strong> 200-day breadth holds below 50% while 50-day breadth remains below 50%; rallies fail to broaden participation.</p>
-            <p><strong>Watch for improvement:</strong> 50-day breadth holds above 50% and 200-day participation stabilizes or improves.</p>
-            <details><summary>How to read this guidance</summary>
-                <ul><li>Broad participation: both readings above 50%.</li><li>Caution: 50-day below 50%, 200-day above 50%.</li><li>Elevated concern: both below 50%.</li><li>Recovery attempt: 50-day above 50%, 200-day below 50%.</li></ul>
-                <p>Exactly 50% is a boundary. Persistence uses NYSE sessions; missing observations break the count. Changes compare with exactly five sessions earlier, in percentage points (pp); missing endpoints are unavailable. Snapshot dates are not independently verified close timestamps.</p>
-            </details>
-            <p class="breadth-guidance-note">Top ${bc.total_stocks} stocks by market cap, not S&amp;P 500 breadth. Descriptive rules, not backtested buy/sell signals. “Oversold” means low relative to recent history; it does not confirm a bottom.</p>
-        </section>`;
-    }
-
-    function renderBreadthCard() {
-        const bc = DATA.breadth_context;
-        if (!bc) return "";
-
-        const indicators = [
-            { key: "above_5d", label: "Above 5D MA", shortLabel: "5D" },
-            { key: "above_20d", label: "Above 20D MA", shortLabel: "20D" },
-            { key: "above_50d", label: "Above 50D MA", shortLabel: "50D" },
-            { key: "above_200d", label: "Above 200D MA", shortLabel: "200D" },
-        ];
-
-        function breadthColor(val) {
-            if (val >= 70) return "var(--green)";
-            if (val >= 30) return "var(--yellow)";
-            return "var(--red)";
-        }
-
-        function breadthZone(val) {
-            if (val >= 70) return "Strong";
-            if (val >= 50) return "Healthy";
-            if (val >= 30) return "Mixed";
-            return "Weak";
-        }
-
-        const statBoxes = indicators.map(ind => {
-            const val = bc[ind.key];
-            return `<div class="stat-box">
-                <div class="value" style="color:${breadthColor(val)}">${val == null ? "—" : val.toFixed(1) + "%"}</div>
-                <div class="label">${ind.label}</div>
-                <div style="font-size:0.7rem;color:${breadthColor(val)};margin-top:2px">${val == null ? "Unavailable" : breadthZone(val)} · ${bc.valid_counts?.[ind.key] ?? bc.total_stocks} valid stocks</div>
-            </div>`;
-        }).join("");
-
-        // Historical stats table
-        const stats = bc.stats;
-        let statsHtml = "";
-        if (stats) {
-            function zoneColor(zone) {
-                if (zone.includes("Extreme Oversold")) return "var(--green)";
-                if (zone.includes("Oversold")) return "#58c56f";
-                if (zone.includes("Extreme Overbought")) return "var(--red)";
-                if (zone.includes("Overbought")) return "#f7931a";
-                return "var(--text-dim)";
-            }
-
-            function zoneSignal(zone) {
-                if (zone.includes("Extreme Oversold")) return "Historically bullish — high probability rebound zone";
-                if (zone.includes("Oversold")) return "Approaching rebound levels — watch for reversal";
-                if (zone.includes("Extreme Overbought")) return "Historically bearish — elevated pullback risk";
-                if (zone.includes("Overbought")) return "Extended — momentum may be peaking";
-                return "No extreme signal";
-            }
-
-            const compositeColor = stats.composite_score <= 10 ? "var(--green)"
-                : stats.composite_score <= 20 ? "#58c56f"
-                : stats.composite_score <= 40 ? "var(--yellow)"
-                : stats.composite_score <= 60 ? "var(--text-dim)"
-                : stats.composite_score <= 80 ? "var(--yellow)"
-                : stats.composite_score <= 90 ? "#f7931a"
-                : "var(--red)";
-
-            const statsRows = stats.indicators.map(ind => `
-                <tr>
-                    <td><strong>${ind.label}</strong></td>
-                    <td class="num" style="color:${breadthColor(ind.current)};font-weight:700">${ind.current.toFixed(1)}%</td>
-                    <td class="num">${ind.percentile.toFixed(0)}th</td>
-                    <td style="color:${zoneColor(ind.zone)};font-weight:600;text-align:center">${ind.zone}</td>
-                    <td class="num" style="color:var(--text-dim)">${ind.hist_avg.toFixed(0)}%</td>
-                    <td class="num" style="color:var(--text-dim)">${ind.p10.toFixed(0)}%</td>
-                    <td class="num" style="color:var(--text-dim)">${ind.p90.toFixed(0)}%</td>
-                    <td class="num" style="color:var(--text-dim)">${ind.hist_min.toFixed(0)}%&ndash;${ind.hist_max.toFixed(0)}%</td>
-                </tr>`).join("");
-
-            // Historical changes in breadth (percentage points, not investment returns)
-            let forwardHtml = "";
-            const fr = stats.forward_returns;
-            if (fr && fr.length > 0) {
-                const frRows = fr.map(ind => {
-                    const dirColor = ind.direction === "oversold" ? "var(--green)" : "var(--red)";
-                    const dirLabel = ind.zone || (ind.direction === "oversold" ? "Oversold" : "Overbought");
-                    const actionWord = ind.direction === "oversold" ? "higher" : "lower";
-                    return ind.horizons.map((h, i) => {
-                        const chgColor = h.avg_change > 0 ? "var(--green)" : "var(--red)";
-                        const pctColor = h.pct_revert >= 80 ? "var(--green)" : h.pct_revert >= 60 ? "var(--yellow)" : "var(--text-dim)";
-                        return `<tr>
-                            ${i === 0 ? `<td rowspan="${ind.horizons.length}" style="vertical-align:middle;border-right:1px solid var(--border)"><strong>${ind.label}</strong><br><span style="font-size:0.7rem;color:${dirColor}">${ind.current.toFixed(1)}% (${dirLabel})</span></td>` : ""}
-                            <td class="num">+${h.days} sessions</td>
-                            <td class="num" style="color:${chgColor};font-weight:700">${h.avg_change > 0 ? "+" : ""}${h.avg_change.toFixed(1)}pp</td>
-                            <td class="num" style="color:${chgColor}">${h.median_change > 0 ? "+" : ""}${h.median_change.toFixed(1)}pp</td>
-                            <td class="num" style="color:${pctColor};font-weight:700">${h.pct_revert.toFixed(0)}% ${actionWord}</td>
-                            <td class="num" style="color:var(--text-dim)">${h.occurrences}</td>
-                        </tr>`;
-                    }).join("");
-                }).join("");
-
-                forwardHtml = `
-                    <h3 style="margin-top:20px;margin-bottom:4px">Historical Breadth Changes</h3>
-                    <p style="color:var(--text-dim);font-size:0.78rem;margin-bottom:10px">Changes in breadth, not investment returns. Oversold: starting breadth at or below today; overbought: at or above today. Horizons use NYSE sessions and skip missing target dates. Samples overlap and are not independent.</p>
-                    <div class="table-wrap">
-                        <table>
-                            <thead><tr>
-                                <th>Indicator</th>
-                                <th>Horizon</th>
-                                <th>Avg Change</th>
-                                <th>Median Change</th>
-                                <th>Direction Frequency</th>
-                                <th>Observations</th>
-                            </tr></thead>
-                            <tbody>${frRows}</tbody>
-                        </table>
-                    </div>
-                `;
-            }
-
-            statsHtml = `
-                <div style="margin-top:16px">
-                    <div class="stats-row">
-                        <div class="stat-box" style="flex:2">
-                            <div class="value" style="color:${compositeColor};font-size:2.2rem">${stats.composite_score.toFixed(0)}</div>
-                            <div class="label">Composite Breadth Score</div>
-                            <div style="font-size:0.72rem;color:${compositeColor};margin-top:2px;font-weight:600">${stats.composite_zone}</div>
-                        </div>
-                        <div class="stat-box" style="flex:3;text-align:left;padding:0.8rem 1rem">
-                            <ul style="font-size:0.75rem;color:var(--text-dim);margin:0;padding:0 0 0 1rem;list-style:none;line-height:1.6">
-                                <li><strong style="color:var(--green)">0&ndash;10</strong> Extreme Oversold</li>
-                                <li><strong style="color:#58c56f">10&ndash;20</strong> Oversold</li>
-                                <li><strong style="color:var(--yellow)">20&ndash;40</strong> Weak</li>
-                                <li><strong style="color:var(--text-dim)">40&ndash;60</strong> Neutral</li>
-                                <li><strong style="color:var(--yellow)">60&ndash;80</strong> Healthy</li>
-                                <li><strong style="color:#f7931a">80&ndash;90</strong> Overbought</li>
-                                <li><strong style="color:var(--red)">90&ndash;100</strong> Extreme Overbought</li>
-                            </ul>
-                        </div>
-                    </div>
-                </div>
-                <div class="table-wrap" style="margin-top:12px">
-                    <table>
-                        <thead><tr>
-                            <th>Indicator</th>
-                            <th>Current</th>
-                            <th>Percentile</th>
-                            <th>Zone</th>
-                            <th>Hist Avg</th>
-                            <th>10th %ile</th>
-                            <th>90th %ile</th>
-                            <th>Sample Range</th>
-                        </tr></thead>
-                        <tbody>${statsRows}</tbody>
-                    </table>
-                </div>
-                ${forwardHtml}
-            `;
-        }
-
-        return `
-            <div class="card">
-                <h2>Market Breadth — % Above Moving Averages</h2>
-                <p style="color:var(--text-dim);font-size:0.875rem;margin:0 0 8px"><strong>${bc.provisional ? 'Breadth captured' : 'Breadth as of'}: <time datetime="${escapeHtml(bc.provisional ? bc.captured_at || DATA.meta.date : bc.verified_session || DATA.meta.date)}">${escapeHtml(bc.provisional && bc.captured_at ? new Date(bc.captured_at).toLocaleString('en-US', {timeZone: 'America/New_York'}) + ' ET' : bc.verified_session || DATA.meta.date)}</time></strong> · ${bc.provisional ? 'Provisional snapshot · quotes may be delayed' : bc.verified_session ? 'Verified equity snapshot' : 'Completed equity session'}${!bc.provisional && DATA.meta.latest_completed_session > DATA.meta.date ? ' · Update pending' : ''}</p>
-                <div class="stats-row">${statBoxes}</div>
-                <p style="color:var(--text-dim);font-size:0.8rem">Computed from top ${bc.total_stocks} stocks by market cap. This custom universe differs from S&amp;P 500 breadth indexes. Weekly indicators may include the unfinished week.</p>
-                ${renderBreadthGuidance(bc)}
-                <p style="color:var(--text-dim);font-size:0.78rem">${escapeHtml(bc.history_basis || '')} ${stats ? `${stats.history_days} observations, ${stats.history_start} through ${stats.history_end}. Descriptive percentiles from a short sample; no validated forecast.` : 'Insufficient comparable history for historical statistics.'}</p>
-                ${statsHtml}
-            </div>
-        `;
-    }
-
 
     // === FULL SCANNER ===
     function renderScanner() {

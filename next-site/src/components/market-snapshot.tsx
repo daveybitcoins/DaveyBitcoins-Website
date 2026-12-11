@@ -3,12 +3,11 @@
 import { useEffect, useState } from "react";
 import { bitcoinSnapshot, spySnapshot } from "@/lib/market-models";
 
-type Reading = { date: string; value: number; price?: number; live?: boolean; provisional?: boolean };
-type Snapshot = { btc?: Reading; spy?: Reading; breadth?: Reading };
+type Reading = { date: string; value: number; price?: number; live?: boolean };
+type Snapshot = { btc?: Reading; spy?: Reading };
 const definitions = [
   { key: "btc", title: "Bitcoin risk", detail: "Structural + momentum", href: "/risk-metric/" },
   { key: "spy", title: "SPY cycle risk", detail: "200-week trend percentile", href: "/spy-risk-metric/" },
-  { key: "breadth", title: "Market breadth", detail: "Stocks above their 200-day average", href: "/ema-scanner/" },
 ] as const;
 function zone(value: number, symbol: "btc" | "spy") {
   return value < 0.1 ? "Generational" : value < (symbol === "btc" ? 0.25 : 0.3) ? "Accumulate" : value < 0.5 ? "Neutral" : value < 0.75 ? "Elevated" : value < 0.9 ? "Caution" : "Euphoria";
@@ -73,14 +72,6 @@ export function MarketSnapshot() {
           const point = spySnapshot(rows, quote);
           if (active && Number.isFinite(point.risk)) setSnapshot(s => ({ ...s, spy: { date: point.date, value: point.risk, price: point.price, live: point.live } }));
         }),
-        fetchData("/data/scanner_data.json").then(r => r.json()).then(data => {
-          const preview = data.breadth_preview;
-          const provisional = preview?.provisional === true && preview.as_of > data.meta?.date;
-          const value = (provisional ? preview : data.breadth_context)?.above_200d;
-          const date = provisional ? preview.as_of : data.meta?.date;
-          if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100 || !/^\d{4}-\d{2}-\d{2}$/.test(data.meta?.date)) throw new Error("Invalid breadth data");
-          if (active) setSnapshot(s => ({ ...s, breadth: { date, value, provisional } }));
-        }),
       ];
       const results = await Promise.allSettled(tasks);
       clearTimeout(timeout);
@@ -111,19 +102,19 @@ export function MarketSnapshot() {
     <section className="market-snapshot" aria-labelledby="snapshot-heading">
       <div className="snapshot-heading">
         <div><p className="eyebrow">The latest market readings</p><h2 id="snapshot-heading">Market snapshot</h2></div>
-        <p>Refreshes every minute<br />SPY signal updates weekly; breadth after scanner runs.</p>
+        <p>Refreshes every minute<br />SPY signal updates weekly.</p>
       </div>
       <div className="snapshot-grid" aria-busy={loading}>
         {definitions.map(({ key, title, detail, href }) => {
           const reading = snapshot[key];
           return <a className="snapshot-card" href={href} key={key}
-            data-tone={reading ? (key === "breadth" ? "Breadth" : zone(reading.value, key)) : undefined}>
+            data-tone={reading ? zone(reading.value, key) : undefined}>
             <span className="snapshot-card__title">{title}<span aria-hidden="true">↗</span></span>
-            <div className="snapshot-card__reading"><strong>{reading ? (key === "breadth" ? `${reading.value.toFixed(1)}%` : reading.value.toFixed(3)) : "—"}</strong>
-              {reading && key !== "breadth" && <span className="snapshot-zone">{zone(reading.value, key)}</span>}
+            <div className="snapshot-card__reading"><strong>{reading ? reading.value.toFixed(3) : "—"}</strong>
+              {reading && <span className="snapshot-zone">{zone(reading.value, key)}</span>}
             </div>
             <span className="snapshot-card__detail">{detail}</span>
-            {reading ? <span className="snapshot-card__date">{reading.provisional ? "Provisional snapshot · " : reading.live ? "Latest quote · " : "Saved data · "}<time dateTime={reading.date}>{reading.date}</time></span> : <span className="snapshot-card__date">{loading ? "Loading reading…" : "Reading unavailable"}</span>}
+            {reading ? <span className="snapshot-card__date">{reading.live ? "Latest quote · " : "Saved data · "}<time dateTime={reading.date}>{reading.date}</time></span> : <span className="snapshot-card__date">{loading ? "Loading reading…" : "Reading unavailable"}</span>}
           </a>;
         })}
       </div>
