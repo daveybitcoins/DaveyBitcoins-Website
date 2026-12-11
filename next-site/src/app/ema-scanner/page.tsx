@@ -82,7 +82,9 @@ export default function EmaScannerPage() {
             className={`tab-content${index === 0 ? " active" : ""}`}
             id={`tab-${id}`}
             key={id}
-          />
+          >
+            {id === "genesis" && <div className="loading" role="status">Loading Genesis Watch…</div>}
+          </section>
         ))}
       </main>
 

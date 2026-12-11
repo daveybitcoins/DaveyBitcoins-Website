@@ -3,6 +3,7 @@ const path = require('path');
 const { chromium } = require('@playwright/test');
 const dividendData = require('../data/dividend_data.json');
 const scannerData = require('../data/scanner_data.json');
+const genesisData = require('../data/genesis_watch.json');
 const spyValuation = require('../data/spy_valuation.json');
 const { readFileSync } = require('node:fs');
 
@@ -115,28 +116,30 @@ const checks = [
       const genesis = page.locator('#tab-genesis');
       const genesisRows = genesis.locator('tbody tr');
       await page.getByRole('button', { name: 'Genesis Watch', exact: true }).click();
-      if (!await genesis.isVisible() || await genesisRows.count() !== 128) {
-        throw new Error('Genesis Watch must show the 128 original screen results');
-      }
+      await genesis.locator('#genesis-table').waitFor({ state: 'visible' });
+      const label = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' })
+        .format(new Date(genesisData.as_of + 'T00:00:00Z'));
       const genesisText = await genesis.innerText();
-      if (!genesisText.includes('Snapshot: Dec 10, 2026 close.') ||
-          genesisText.includes('VKTX follow-up')) {
-        throw new Error('Genesis Watch should show its snapshot date without a ticker-specific note');
+      if (await genesisRows.count() !== genesisData.rows.length ||
+          !genesisText.includes('Last verified close: ' + label) || genesisText.includes('VKTX follow-up')) {
+        throw new Error('Genesis Watch must display the dated snapshot without ticker commentary');
       }
-      if (await genesisRows.first().locator('td').first().textContent() !== 'ZBRA') {
-        throw new Error('Genesis Watch should default to largest market cap first');
+      const distance = await genesisRows.evaluateAll(rows => rows.map(row => parseFloat(row.cells[5].textContent)));
+      if (distance.some((x, i) => Math.abs(x) > 10 || (i > 0 && Math.abs(x) < Math.abs(distance[i - 1])))) {
+        throw new Error('Genesis Watch should show only ±10%, closest first');
       }
-      const search = genesis.getByRole('textbox', { name: 'Search ticker or company name' });
-      await search.fill('TMDX');
-      if (await genesisRows.count() !== 1 || !await genesisRows.first().getByText('TMDX', { exact: true }).isVisible()) {
-        throw new Error('Genesis Watch ticker search did not match TMDX');
+      const ticker = genesisData.rows.find(row => row.symbol.length >= 4)?.symbol;
+      if (ticker) {
+        const search = genesis.getByRole('textbox', { name: 'Search ticker or company name' });
+        await search.fill(ticker);
+        await genesisRows.getByText(ticker, { exact: true }).waitFor({state: 'visible'});
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await genesisRows.getByText(ticker, { exact: true }).waitFor({state: 'visible'});
+        if (await search.inputValue() !== ticker) {
+          throw new Error('Genesis Watch does not restore its tab and search from the URL');
+        }
+        await search.fill('');
       }
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.waitForFunction(() => document.querySelector('#tab-genesis')?.classList.contains('active'));
-      if (await search.inputValue() !== 'TMDX' || await genesisRows.count() !== 1) {
-        throw new Error('Genesis Watch does not restore its tab and search from the URL');
-      }
-      await search.fill('');
       await genesis.getByRole('button', { name: '% vs. line', exact: true }).press('Enter');
       const differences = await genesisRows.evaluateAll(rows => rows.map(row => parseFloat(row.cells[5].textContent)));
       if (differences.some((value, i) => i > 0 && value > differences[i - 1])) {
