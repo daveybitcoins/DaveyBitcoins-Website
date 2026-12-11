@@ -1,4 +1,4 @@
-"""Capture and verify a durable, completed-session source for Top 300 breadth."""
+"""Capture and verify a durable, completed-session stock scan."""
 
 import argparse
 import csv
@@ -18,7 +18,6 @@ else:
     import process_ema
     from market_sessions import equity_fetch_session, last_completed_session, utc_now
 
-MIN_VALID = 270  # 90% of the defined 300-stock universe, for every horizon.
 MANIFEST = "capture.json"
 
 
@@ -37,30 +36,20 @@ def get_coverage(path):
         or len({s["symbol"] for s in stocks if s["symbol"]}) != process_ema.TOP_N
         or any(not math.isfinite(s["price"]) or s["price"] <= 0 for s in stocks)
     ):
-        raise ValueError("Breadth capture needs 300 distinct eligible stocks with valid prices")
-    _, counts = process_ema.measure_breadth(stocks)
-    if min(counts.values()) < MIN_VALID:
-        raise ValueError(f"Inadequate breadth coverage (need {MIN_VALID} per SMA): {counts}")
-    return {"total_stocks": len(stocks), "valid_counts": counts}
+        raise ValueError("Stock scan needs 300 distinct eligible stocks with valid prices")
+    return {"total_stocks": len(stocks)}
 
 
-def published(day, csv_dir=None, history=None):
-    """True only when all three durable repository records agree."""
-    csv_dir = Path(csv_dir or process_ema.CSV_DIR)
-    history = Path(history or process_ema.BREADTH_HISTORY)
-    source = csv_dir / stock_name(day)
-    provenance = history.with_suffix(".provenance.json")
-    if not (source.is_file() and history.is_file() and provenance.is_file()):
-        return False
-    with history.open(newline="") as handle:
-        row = next((r for r in csv.DictReader(handle) if r["date"] == day), None)
-    if not row:
-        return False
-    return any(
-        entry["date"] == day and entry["snapshot"] == f"csv/{source.name}"
-        and entry["sha256"] == digest(source)
-        for entry in json.loads(provenance.read_text())["sources"]
-    )
+def saved_meta():
+    path = Path(process_ema.OUTPUT_FILE)
+    return json.loads(path.read_text()).get("meta", {}) if path.is_file() else {}
+
+
+def published(day):
+    """Check that the live scanner is backed by the matching retained source."""
+    source = Path(process_ema.CSV_DIR) / stock_name(day)
+    meta = saved_meta()
+    return meta.get("date") == day and source.is_file() and meta.get("source_sha256") == digest(source)
 
 
 def capture(directory, clock=utc_now):
@@ -97,10 +86,10 @@ def verify_package(manifest_path, now=None):
         raise ValueError("Capture timestamp does not match a completed equity session")
     path = manifest_path.parent / stock_name(session)
     if digest(path) != manifest["sha256"]:
-        raise ValueError("Breadth capture checksum mismatch")
+        raise ValueError("Stock scan checksum mismatch")
     coverage = get_coverage(path)
     if any(manifest[key] != value for key, value in coverage.items()):
-        raise ValueError("Breadth capture coverage does not match manifest")
+        raise ValueError("Stock scan coverage does not match manifest")
     return manifest, path
 
 
@@ -114,7 +103,7 @@ def capture_context(directory, session, clock=utc_now):
     if rows and equity_fetch_session(clock()) == session:
         fetch_ema.write_csv(rows, str(directory / f"Index_ETFs_{session}.csv"))
     if equity_fetch_session(clock()) == session:
-        # Legacy VIX quote is auxiliary and is never part of the breadth guard.
+        # Legacy VIX quote is auxiliary and is never part of stock validation.
         fetch_ema.CSV_DIR = str(directory)
         fetch_ema.fetch_vix_data(session)
         if equity_fetch_session(clock()) != session:
@@ -130,7 +119,7 @@ def publish(directory, now=None):
         return
     manifest, path = verify_package(directory / MANIFEST, now)
     session = manifest["session"]
-    if published(session):
+    if published(session) or (saved_meta().get("date") or "") > session:
         process_ema.main(["--btc-only"], now=now)
         return
     csv_dir = Path(process_ema.CSV_DIR)
@@ -143,7 +132,7 @@ def publish(directory, now=None):
     # must resolve next to it, and is byte-identical to the file just installed.
     process_ema.main(["--verified-capture", str(directory / MANIFEST)], now=now)
     if not published(session):
-        raise ValueError(f"Publish did not produce verified breadth for {session}")
+        raise ValueError(f"Publish did not produce verified stock data for {session}")
 
 
 def main():
@@ -155,8 +144,8 @@ def main():
     if args.action == "check-latest":
         session = last_completed_session()
         if not published(session):
-            parser.exit(1, f"No verified breadth capture for completed session {session}\n")
-        print(f"Verified breadth capture for completed session {session}")
+            parser.exit(1, f"No verified stock data capture for completed session {session}\n")
+        print(f"Verified stock capture for completed session {session}")
     elif args.action == "capture":
         session = capture(args.directory)
         if session and os.environ.get("GITHUB_OUTPUT"):

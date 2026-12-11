@@ -103,45 +103,6 @@ def validate_price_csv(path, min_rows, max_age_days):
     print(f"OK {path}: {count} rows through {prev_date}")
 
 
-def validate_breadth_history(expected_date):
-    path = "data/breadth_top300_history.csv"
-    full_path = os.path.join(ROOT_DIR, path)
-    if not os.path.exists(full_path):
-        fail(f"{path} is missing")
-
-    import exchange_calendars as xcals
-    calendar = xcals.get_calendar("XNYS", start="2000-01-01", end=f"{int(expected_date[:4]) + 1}-12-31")
-    expected_session = calendar.date_to_session(expected_date, direction="previous").strftime("%Y-%m-%d")
-    with open(full_path, newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        expected = ["date", "above_5d", "above_20d", "above_50d", "above_200d"]
-        if reader.fieldnames != expected:
-            fail(f"{path} header must be {expected}")
-        count = 0
-        prev_date = None
-        for line_no, row in enumerate(reader, start=2):
-            date_value = row["date"]
-            parse_date(date_value, f"{path}:{line_no}")
-            if prev_date and date_value <= prev_date:
-                fail(f"{path}:{line_no} dates must be strictly increasing")
-            if not calendar.is_session(date_value):
-                fail(f"{path}:{line_no} is not an NYSE session")
-            for key in expected[1:]:
-                if row[key] == "":
-                    continue  # Missing is distinct from a valid zero.
-                if not is_number(row[key]) or not 0 <= float(row[key]) <= 100:
-                    fail(f"{path}:{line_no} invalid {key} value {row[key]!r}")
-            prev_date = date_value
-            count += 1
-    if count < 100:
-        fail(f"{path} has only {count} rows")
-    if prev_date != expected_session:
-        fail(
-            f"{path} ends on {prev_date}, but scanner meta.date is {expected_date}"
-        )
-    print(f"OK {path}: {count} rows through {prev_date}")
-
-
 def require_keys(obj, keys, label):
     missing = [key for key in keys if key not in obj]
     if missing:
@@ -248,10 +209,6 @@ def validate_scanner(now=None, allow_stale_equities=False):
     if not allow_stale_equities:
         require_fresh_date(meta["date"], "scanner meta.date", SCANNER_MAX_AGE_DAYS,
                            today=date.fromisoformat(completed))
-    guidance = data.get("breadth_context", {}).get("guidance")
-    if guidance and guidance.get("as_of") != meta["date"]:
-        fail("scanner breadth guidance must match scanner meta.date")
-    validate_breadth_history(meta["date"])
     print(f"OK data/scanner_data.json: {len(rows)} scanner rows")
 
 
@@ -381,7 +338,7 @@ def validate_prices():
 def main():
     parser = argparse.ArgumentParser(description="Validate generated website data files")
     parser.add_argument("--prices", action="store_true", help="validate BTC/SPY/QQQ/VIX CSV files")
-    parser.add_argument("--scanner", action="store_true", help="validate EMA scanner JSON and breadth CSV")
+    parser.add_argument("--scanner", action="store_true", help="validate EMA scanner JSON")
     parser.add_argument("--dividends", action="store_true", help="validate dividend tracker JSON")
     parser.add_argument("--valuation", action="store_true", help="validate SPY valuation JSON")
     parser.add_argument("--allow-stale-equities", action="store_true",

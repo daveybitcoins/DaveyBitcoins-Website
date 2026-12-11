@@ -16,7 +16,6 @@ import hashlib
 import math
 import os
 import re
-from statistics import median
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict, OrderedDict
 
@@ -35,11 +34,6 @@ BTC_CSV = os.path.join(PROJECT_DIR, "data.csv")
 
 CROSSOVER_THRESHOLD = 1.0  # percent
 TOP_N = 300  # Filter to top N stocks by market cap
-BREADTH_FIELDS = (
-    ("above_5d", "sma5"), ("above_20d", "sma20"),
-    ("above_50d", "sma50"), ("above_200d", "sma200"),
-)
-
 
 def is_common_stock(ticker):
     """Exclude preferred shares, depositary receipts, and foreign OTC tickers."""
@@ -172,15 +166,13 @@ def parse_csv(filepath):
                 chg_ytd = float(row.get("Performance % YTD", 0) or 0)
                 rel_vol = float(row.get("Relative Volume 1 day", 0) or 0)
 
-                # Daily SMAs for breadth calculation
+                # Daily averages used for individual stock screens
                 def _safe_float(val):
                     try:
                         v = float(val) if val else None
                         return v if v is not None and v == v else None
                     except (ValueError, TypeError):
                         return None
-                sma5 = _safe_float(row.get("SMA 5", "").strip() if row.get("SMA 5") else "")
-                sma20 = _safe_float(row.get("SMA 20", "").strip() if row.get("SMA 20") else "")
                 sma50 = _safe_float(row.get("SMA 50", "").strip() if row.get("SMA 50") else "")
                 sma200 = _safe_float(row.get("SMA 200", "").strip() if row.get("SMA 200") else "")
 
@@ -260,8 +252,6 @@ def parse_csv(filepath):
                     "peg": peg,
                     "next_fy_eps": round(eps_fwd, 4) if eps_is_annual and eps_fwd else None,
                     "eps_growth_yoy_ttm": round(eps_growth, 4) if eps_growth else None,
-                    "sma5": sma5,
-                    "sma20": sma20,
                     "sma50": sma50,
                     "sma200": sma200,
                 })
@@ -399,10 +389,6 @@ def build_outperformers(stocks, index_context):
     return sorted(outperformers, key=lambda s: s["alpha_ytd"], reverse=True)
 
 
-# Legacy breadth_history.csv mixes universes and is retained only as an archive.
-BREADTH_HISTORY = os.path.join(PROJECT_DIR, "data", "breadth_top300_history.csv")
-
-
 def _exchange_sessions(start, end):
     """NYSE session dates; no weekend/holiday rows or gap compression."""
     return exchange_sessions(start, end)
@@ -414,371 +400,6 @@ def select_top_stocks(stocks):
         (s for s in stocks if is_common_stock(s["symbol"])),
         key=lambda s: s["mkt_cap_b"], reverse=True,
     )[:TOP_N]
-
-
-def measure_breadth(stocks):
-    totals = {key: {"above": 0, "valid": 0} for key, _ in BREADTH_FIELDS}
-    for stock in stocks:
-        for key, field in BREADTH_FIELDS:
-            value = stock.get(field)
-            if value is not None and math.isfinite(value) and value > 0:
-                totals[key]["valid"] += 1
-                if stock["price"] > value:
-                    totals[key]["above"] += 1
-    current = {
-        key: round(t["above"] / t["valid"] * 100, 1) if t["valid"] else None
-        for key, t in totals.items()
-    }
-    return current, {key: t["valid"] for key, t in totals.items()}
-
-
-def build_breadth_context(stocks, data_date, snapshot_path=None, now=None, capture=None):
-    """Calculate market breadth: % of stocks above each daily SMA."""
-    current, counts = measure_breadth(stocks)
-    _append_breadth_history(data_date, current, snapshot_path, now, capture=capture)
-
-    # Load history and compute historical stats
-    history = [row for row in _load_breadth_history() if row["date"] <= data_date]
-    stats = _compute_breadth_stats(history, current)
-
-    return {
-        **current,
-        "total_stocks": len(stocks),
-        "valid_counts": counts,
-        **({"verified_session": data_date, "captured_at": capture["captured_at"]} if capture else {}),
-        "history_basis": "Retained top-300 snapshot universe; legacy mixed-universe history excluded. Dates are snapshot dates, not independently verified vendor close timestamps.",
-        "stats": stats,
-        "guidance": _compute_breadth_guidance(history, current, data_date),
-    }
-
-
-def _breadth_condition(row):
-    values = [row.get(field) for field in ("above_50d", "above_200d")]
-    if any(not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 100 for v in values):
-        return "unavailable"
-    short, long = values
-    if short == 50 or long == 50:
-        return "midpoint"
-    if short > 50:
-        return "broad" if long > 50 else "recovery"
-    return "caution" if long > 50 else "concern"
-
-
-def _compute_breadth_guidance(history, current, data_date):
-    """Descriptive state with calendar-aware persistence and five-session changes."""
-    condition = _breadth_condition(current)
-    start = min([data_date] + [row["date"] for row in history])
-    sessions = _exchange_sessions(start, data_date)
-    rows = {row["date"]: row for row in history if row["date"] <= data_date}
-    count = 0
-    changes = {field: None for field in ("above_50d", "above_200d")}
-    # A snapshot on a closed exchange day cannot extend a session streak.
-    if sessions and sessions[-1] == data_date:
-        rows[data_date] = current
-        if condition != "unavailable":
-            for date in reversed(sessions):
-                if date not in rows or _breadth_condition(rows[date]) != condition:
-                    break
-                count += 1
-        if len(sessions) >= 6:
-            previous = rows.get(sessions[-6], {})
-            for field in changes:
-                old, new = previous.get(field), current.get(field)
-                if all(isinstance(v, (int, float)) and math.isfinite(v) and 0 <= v <= 100 for v in (old, new)):
-                    changes[field] = round(new - old, 1)
-    return {"condition": condition, "consecutive_sessions": count,
-            "change_5_sessions": changes, "as_of": data_date}
-
-
-def _compute_breadth_stats(history, current):
-    """Compute historical percentiles, extremes, and composite breadth score."""
-    # A common complete-observation window keeps component percentiles comparable.
-    history = [row for row in history if all(row.get(f) is not None for f in ("above_5d", "above_20d", "above_50d", "above_200d"))]
-    if len(history) < 30:
-        return None
-
-    fields = ["above_5d", "above_20d", "above_50d", "above_200d"]
-    labels = {
-        "above_5d": "% > 5D MA",
-        "above_20d": "% > 20D MA",
-        "above_50d": "% > 50D MA",
-        "above_200d": "% > 200D MA",
-    }
-
-    indicators = []
-    percentile_scores = []
-
-    for field in fields:
-        values = sorted([h[field] for h in history if h.get(field) is not None])
-        if not values or current.get(field) is None:
-            continue
-
-        cur = current[field]
-        n = len(values)
-
-        # Percentile rank of current reading
-        rank = sum(1 for v in values if v <= cur)
-        percentile = round(rank / n * 100, 1)
-        percentile_scores.append(percentile)
-
-        # Historical stats
-        hist_min = min(values)
-        hist_max = max(values)
-        hist_avg = round(sum(values) / n, 1)
-        hist_median = median(values)
-
-        # Quintile thresholds (20th/80th percentile — typical rebound/decline zones)
-        p10 = values[int(n * 0.10)]
-        p20 = values[int(n * 0.20)]
-        p80 = values[min(int(n * 0.80), n - 1)]
-        p90 = values[min(int(n * 0.90), n - 1)]
-
-        # Zone classification
-        if cur <= p10:
-            zone = "Extreme Oversold"
-        elif cur <= p20:
-            zone = "Oversold"
-        elif cur >= p90:
-            zone = "Extreme Overbought"
-        elif cur >= p80:
-            zone = "Overbought"
-        else:
-            zone = "Neutral"
-
-        indicators.append({
-            "field": field,
-            "label": labels[field],
-            "current": cur,
-            "percentile": percentile,
-            "zone": zone,
-            "hist_min": round(hist_min, 1),
-            "hist_max": round(hist_max, 1),
-            "hist_avg": hist_avg,
-            "hist_median": round(hist_median, 1),
-            "p10": round(p10, 1),
-            "p20": round(p20, 1),
-            "p80": round(p80, 1),
-            "p90": round(p90, 1),
-            "data_points": n,
-        })
-
-    # Composite breadth score: average of percentile ranks (0-100)
-    if not percentile_scores:
-        return None
-    composite = round(sum(percentile_scores) / len(percentile_scores), 1)
-
-    # Composite zone
-    if composite <= 10:
-        composite_zone = "Extreme Oversold"
-    elif composite <= 20:
-        composite_zone = "Oversold"
-    elif composite <= 40:
-        composite_zone = "Weak"
-    elif composite <= 60:
-        composite_zone = "Neutral"
-    elif composite <= 80:
-        composite_zone = "Healthy"
-    elif composite <= 90:
-        composite_zone = "Overbought"
-    else:
-        composite_zone = "Extreme Overbought"
-
-    # Forward-return analysis: what historically happens after readings this low/high
-    # Pass the computed indicator zones so forward returns uses the same classification
-    indicator_zones = {ind["field"]: ind["zone"] for ind in indicators}
-    forward_analysis = _compute_forward_returns(history, current, fields, indicator_zones)
-
-    return {
-        "indicators": indicators,
-        "composite_score": composite,
-        "composite_zone": composite_zone,
-        "history_days": len(history),
-        "history_start": history[0]["date"],
-        "history_end": history[-1]["date"],
-        "horizon_basis": "NYSE sessions; missing target observations excluded; overlapping observations are not independent",
-        "forward_returns": forward_analysis,
-    }
-
-
-def _compute_forward_returns(history, current, fields, indicator_zones):
-    """Compute what historically happens N days after breadth hits current levels.
-
-    Uses the same zone classification from the stats table (percentile-based)
-    to determine direction. Only shows forward returns for indicators that are
-    actually in an oversold or overbought zone — skips Neutral indicators.
-    """
-    labels = {
-        "above_5d": "% > 5D MA",
-        "above_20d": "% > 20D MA",
-        "above_50d": "% > 50D MA",
-        "above_200d": "% > 200D MA",
-    }
-    horizons = [5, 10, 20, 60]
-    results = []
-
-    for field in fields:
-        zone = indicator_zones.get(field, "Neutral")
-
-        # Determine direction from the zone classification (same as stats table)
-        if zone in ("Extreme Oversold", "Oversold"):
-            is_low = True
-            direction = "oversold"
-        elif zone in ("Extreme Overbought", "Overbought"):
-            is_low = False
-            direction = "overbought"
-        else:
-            # Neutral — skip this indicator, no signal
-            continue
-
-        # Build ordered list of (index, value) for valid data points
-        valid = [(i, h[field]) for i, h in enumerate(history) if h.get(field) is not None]
-        if len(valid) < 100:
-            continue
-
-        cur = current[field]
-        threshold = cur
-
-        # Join to exact exchange-session targets rather than shifting retained rows.
-        forward = {h: [] for h in horizons}
-        by_date = {row["date"]: row for row in history}
-        sessions = _exchange_sessions(history[0]["date"], history[-1]["date"])
-        session_index = {date: i for i, date in enumerate(sessions)}
-        for idx, val in valid:
-            if not ((is_low and val <= threshold) or (not is_low and val >= threshold)):
-                continue
-            pos = session_index.get(history[idx]["date"])
-            if pos is None:
-                continue
-            for h in horizons:
-                if pos + h >= len(sessions):
-                    continue
-                future_val = by_date.get(sessions[pos + h], {}).get(field)
-                if future_val is not None:
-                    forward[h].append(future_val - val)
-
-        # Summarize
-        horizon_stats = []
-        for h in horizons:
-            changes = forward[h]
-            if not changes:
-                continue
-            if is_low:
-                pct_revert = round(sum(1 for c in changes if c > 0) / len(changes) * 100, 0)
-            else:
-                pct_revert = round(sum(1 for c in changes if c < 0) / len(changes) * 100, 0)
-
-            horizon_stats.append({
-                "days": h,
-                "occurrences": len(changes),
-                "avg_change": round(sum(changes) / len(changes), 1),
-                "median_change": round(median(changes), 1),
-                "pct_revert": pct_revert,
-            })
-
-        results.append({
-            "field": field,
-            "label": labels[field],
-            "current": cur,
-            "direction": direction,
-            "zone": zone,
-            "threshold": round(threshold, 1),
-            "horizons": horizon_stats,
-        })
-
-    return results
-
-
-def _append_breadth_history(data_date, current, snapshot_path=None, now=None, capture=None):
-    """Append today's breadth reading to history CSV, deduplicating on date."""
-    if data_date > last_completed_session(now) or data_date not in _exchange_sessions(data_date, data_date):
-        return  # Do not turn weekend/holiday snapshots into trading observations.
-    fieldnames = ["date", "above_5d", "above_20d", "above_50d", "above_200d"]
-    rows = []
-
-    # Read existing
-    if os.path.exists(BREADTH_HISTORY):
-        with open(BREADTH_HISTORY, "r") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                if row["date"] != data_date:
-                    rows.append(row)
-
-    # Guard: don't append data older than latest existing entry
-    if not capture and rows and data_date < rows[-1]["date"]:
-        print(f"WARNING: Skipping breadth append — {data_date} is older than latest ({rows[-1]['date']})")
-        return
-
-    # Add today
-    rows.append({
-        "date": data_date,
-        "above_5d": current["above_5d"],
-        "above_20d": current["above_20d"],
-        "above_50d": current["above_50d"],
-        "above_200d": current["above_200d"],
-    })
-
-    # Sort by date
-    rows.sort(key=lambda r: r["date"])
-
-    # Write back
-    os.makedirs(os.path.dirname(BREADTH_HISTORY), exist_ok=True)
-    with open(BREADTH_HISTORY, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames, lineterminator="\r\n")
-        writer.writeheader()
-        writer.writerows(rows)
-
-    # Record the exact retained input used for this observation. Same-date refreshes
-    # replace the prior digest; absent input must never retain a stale source claim.
-    manifest_path = BREADTH_HISTORY.replace(".csv", ".provenance.json")
-    manifest = {
-        "universe": "Top 300 eligible common stocks by snapshot market cap",
-        "date_basis": "Snapshot filename date; exchange sessions only. Vendor close timestamps unverified. No holiday relabeling or gap filling.",
-        "legacy_excluded": "data/breadth_history.csv has mixed, unrecoverable universe provenance",
-        "sources": [],
-    }
-    if os.path.exists(manifest_path):
-        with open(manifest_path) as handle:
-            manifest = json.load(handle)
-    manifest["sources"] = [source for source in manifest["sources"] if source["date"] != data_date]
-    snapshot_path = snapshot_path or os.path.join(CSV_DIR, f"Weekly EMA Values_{data_date}.csv")
-    if os.path.isfile(snapshot_path) and _date_from_path(snapshot_path) == data_date:
-        with open(snapshot_path, "rb") as handle:
-            digest = hashlib.sha256(handle.read()).hexdigest()
-        manifest["sources"].append({
-            "date": data_date,
-            "snapshot": os.path.relpath(snapshot_path, PROJECT_DIR),
-            "sha256": digest,
-            **({key: capture[key] for key in ("captured_at", "valid_counts", "total_stocks")} if capture else {}),
-        })
-        manifest["sources"].sort(key=lambda source: source["date"])
-    else:
-        print(f"WARNING: No matching retained source for breadth observation {data_date}; no source digest recorded")
-    with open(manifest_path, "w") as handle:
-        json.dump(manifest, handle, indent=2)
-
-
-def _load_breadth_history(days=None):
-    """Load last N days of breadth history for charting."""
-    if not os.path.exists(BREADTH_HISTORY):
-        return []
-
-    rows = []
-    with open(BREADTH_HISTORY, "r") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            try:
-                rows.append({
-                    "date": row["date"],
-                    "above_5d": float(row["above_5d"]) if row.get("above_5d") else None,
-                    "above_20d": float(row["above_20d"]) if row.get("above_20d") else None,
-                    "above_50d": float(row["above_50d"]) if row.get("above_50d") else None,
-                    "above_200d": float(row["above_200d"]) if row.get("above_200d") else None,
-                })
-            except (KeyError, ValueError) as e:
-                print(f"  Skipping malformed breadth row: {row} ({e})")
-                continue
-
-    return rows[-days:] if days else rows
 
 
 def build_sector_heatmap(stocks):
@@ -1217,9 +838,9 @@ def main(argv=None, now=None):
     csv_path = None
     if args.verified_capture:
         if __package__:
-            from .breadth_capture import verify_package
+            from .scanner_capture import verify_package
         else:
-            from breadth_capture import verify_package
+            from scanner_capture import verify_package
         capture, package_source = verify_package(args.verified_capture, now)
         csv_path = os.path.join(CSV_DIR, package_source.name)
         with open(csv_path, "rb") as source:
@@ -1231,6 +852,8 @@ def main(argv=None, now=None):
     if os.path.exists(OUTPUT_FILE):
         with open(OUTPUT_FILE) as handle:
             existing = json.load(handle)
+    for retired in ("breadth_context", "breadth_preview"):
+        existing.pop(retired, None)
     existing_date = existing.get("meta", {}).get("date")
     if existing.get("meta"):
         existing["meta"]["latest_completed_session"] = completed
@@ -1264,12 +887,6 @@ def main(argv=None, now=None):
 
     stocks = select_top_stocks(all_stocks)
     print(f"Filtered to top {len(stocks)} by market cap")
-
-    if capture and existing_is_completed and data_date < existing_date:
-        current, _ = measure_breadth(stocks)
-        _append_breadth_history(data_date, current, csv_path, now, capture=capture)
-        print(f"Recovered {data_date} into the archive without replacing {existing_date}")
-        return
 
     # Load index ETF context
     index_context = build_index_context(data_date)
@@ -1308,8 +925,11 @@ def main(argv=None, now=None):
         "outperformers": build_outperformers(stocks, index_context),
         "sector_heatmap": build_sector_heatmap(stocks),
         "crossover_alerts": build_crossover_alerts(stocks),
-        "breadth_context": build_breadth_context(stocks, data_date, csv_path, now, capture=capture),
     }
+
+    if capture:
+        output["meta"]["source_sha256"] = capture["sha256"]
+        output["meta"]["captured_at"] = capture["captured_at"]
 
     if vix_context:
         output["vix_context"] = vix_context
@@ -1326,8 +946,6 @@ def main(argv=None, now=None):
     print(f"  Outperformers: {len(output['outperformers'])} stocks beating SPY")
     print(f"  Sector Heatmap: {len(output['sector_heatmap'])} sectors")
     print(f"  Crossover Alerts: {len(output['crossover_alerts'])} alerts")
-    bc = output["breadth_context"]
-    print(f"  Breadth: 5D={bc['above_5d']}% | 20D={bc['above_20d']}% | 50D={bc['above_50d']}% | 200D={bc['above_200d']}%")
 
 
 if __name__ == "__main__":

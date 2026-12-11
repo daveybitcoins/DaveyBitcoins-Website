@@ -74,13 +74,6 @@ function ToolPreview({ type }: { type: string }) {
             </div>
           ))}
         </div>
-        <div className="ema-preview__breadth">
-          <span>Market breadth</span>
-          <div aria-hidden="true">
-            <span style={{ width: "66%" }} />
-          </div>
-          <strong>66%</strong>
-        </div>
       </div>
     );
   }

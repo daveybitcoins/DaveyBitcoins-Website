@@ -1,6 +1,5 @@
 """Inputs must survive failed publication without recreating a historical scan."""
 
-import csv
 import json
 import tempfile
 import unittest
@@ -9,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts import breadth_capture as capture, fetch_ema, process_ema
+from scripts import scanner_capture as capture, fetch_ema, process_ema
 
 
 def instant(value):
@@ -22,7 +21,7 @@ BEFORE_MIDNIGHT = instant("2026-12-10T04:59:59+00:00")
 AFTER_MIDNIGHT = instant("2026-12-10T05:00:00+00:00")
 
 
-def stock_rows(valid=298):
+def stock_rows():
     for i in range(300):
         yield {
             "Symbol": f"E{i:03d}", "Description": f"Stock {i}",
@@ -31,23 +30,22 @@ def stock_rows(valid=298):
             "Exponential Moving Average (13) 1 week": 100,
             "Exponential Moving Average (21) 1 week": 100,
             "SMA 5": 100, "SMA 20": 100, "SMA 50": 100,
-            "SMA 200": 100 if i < valid else "",
+            "SMA 200": "",
         }
 
 
-class BreadthCapture(unittest.TestCase):
+class ScannerCapture(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.temp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.repo = self.temp / "repo"
         self.csv_dir = self.repo / "csv"
-        self.archive = self.repo / "data/breadth.csv"
         self.output = self.repo / "data/scanner.json"
         self.artifact = self.temp / "artifact"
         for name, value in (
             ("CSV_DIR", self.csv_dir), ("PROJECT_DIR", self.repo),
-            ("BREADTH_HISTORY", self.archive), ("OUTPUT_FILE", self.output),
+            ("OUTPUT_FILE", self.output),
         ):
             stack.enter_context(patch.object(process_ema, name, str(value)))
         stack.enter_context(patch.object(process_ema, "build_btc_context", return_value=None))
@@ -57,10 +55,6 @@ class BreadthCapture(unittest.TestCase):
 
     def record(self, instant_=BEFORE_MIDNIGHT):
         return capture.capture(self.artifact, clock=lambda: instant_)
-
-    def archive_rows(self):
-        with self.archive.open(newline="") as handle:
-            return list(csv.DictReader(handle))
 
     def test_artifact_recovers_after_midnight_without_a_second_live_fetch(self):
         self.assertEqual(self.record(), DAY)
@@ -75,22 +69,21 @@ class BreadthCapture(unittest.TestCase):
         capture.publish(self.artifact, AFTER_MIDNIGHT)
         self.assertEqual((self.csv_dir / source.name).read_bytes(), saved)
         self.assertTrue(capture.published(DAY))
-        self.assertEqual(self.archive_rows()[0]["above_200d"], "63.4")
         data = json.loads(self.output.read_text())
         self.assertEqual(data["meta"]["date"], DAY)
-        self.assertEqual(data["breadth_context"]["valid_counts"]["above_200d"], 298)
-        manifest = json.loads(self.archive.with_suffix(".provenance.json").read_text())
-        self.assertEqual(manifest["sources"][0]["sha256"], capture.digest(source))
-        self.assertEqual(manifest["sources"][0]["captured_at"], BEFORE_MIDNIGHT.isoformat())
+        self.assertEqual(data["meta"]["source_sha256"], capture.digest(source))
+        self.assertEqual(data["meta"]["captured_at"], BEFORE_MIDNIGHT.isoformat())
+        self.assertEqual(len(data["full_scanner"]), 300)
+        self.assertNotIn("breadth_context", data)
         self.assertIsNone(self.record(AFTER_CLOSE))  # Never replace an accepted close on retry.
         self.fetch.assert_called_once()
 
     def test_thin_capture_never_gets_manifest_and_cannot_overwrite(self):
-        self.rows.side_effect = lambda _: list(stock_rows(1))
-        with self.assertRaisesRegex(ValueError, "Inadequate breadth coverage"):
+        self.rows.side_effect = lambda _: list(stock_rows())[:299]
+        with self.assertRaisesRegex(ValueError, "300 distinct"):
             self.record()
         self.assertFalse((self.artifact / capture.MANIFEST).exists())
-        self.assertFalse(self.archive.exists())
+        self.assertFalse(self.output.exists())
 
     def test_duplicate_symbols_are_rejected_even_if_300_rows(self):
         rows = list(stock_rows())
@@ -112,7 +105,7 @@ class BreadthCapture(unittest.TestCase):
         self.record()
         manifest_path = self.artifact / capture.MANIFEST
         payload = json.loads(manifest_path.read_text())
-        manifest_path.write_text(json.dumps({**payload, "valid_counts": {}}))
+        manifest_path.write_text(json.dumps({**payload, "total_stocks": 200}))
         with self.assertRaisesRegex(ValueError, "coverage does not match"):
             capture.publish(self.artifact, AFTER_MIDNIGHT)
         manifest_path.write_text(json.dumps(payload))
@@ -120,9 +113,9 @@ class BreadthCapture(unittest.TestCase):
             file.write(b"\n")
         with self.assertRaisesRegex(ValueError, "checksum"):
             capture.publish(self.artifact, AFTER_MIDNIGHT)
-        self.assertFalse(self.archive.exists())
+        self.assertFalse(self.output.exists())
 
-    def test_late_recovery_inserts_only_real_gap_and_keeps_newer_scanner(self):
+    def test_older_artifact_cannot_replace_a_newer_scanner(self):
         self.record()
         later = self.temp / "later"
         later_time = instant("2026-12-10T22:00:00+00:00")
@@ -131,8 +124,8 @@ class BreadthCapture(unittest.TestCase):
         existing = self.output.read_bytes()
         capture.publish(self.artifact, later_time)
         self.assertEqual(self.output.read_bytes(), existing)
-        self.assertEqual([row["date"] for row in self.archive_rows()], [DAY, "2026-12-10"])
-        self.assertTrue(capture.published(DAY))
+        self.assertFalse((self.csv_dir / capture.stock_name(DAY)).exists())
+        self.assertTrue(capture.published("2026-12-10"))
 
 
 if __name__ == "__main__":

@@ -67,6 +67,9 @@ jobs:
       - name: Run Next.js export smoke tests
         run: npm run smoke:next
 
+      - name: Test homepage market snapshot
+        run: node tests/market-snapshot.test.cjs
+
       - name: Verify site refinement and failure states
         run: npm run test:refinement
 

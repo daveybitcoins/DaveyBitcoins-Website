@@ -86,10 +86,8 @@ class ProcessorSessions(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.output = self.root / "scanner.json"
-        self.history = self.root / "history.csv"
-        for name, value in (("CSV_DIR", str(self.root)), ("OUTPUT_FILE", str(self.output)),
-                            ("BREADTH_HISTORY", str(self.history))):
-            self.stack.enter_context(patch.object(process_ema, name, value))
+        for name, value in (("CSV_DIR", self.root), ("OUTPUT_FILE", self.output)):
+            self.stack.enter_context(patch.object(process_ema, name, str(value)))
         self.btc = {"symbol": "BTC", "signal": "Full Bear", "price": 90000, "as_of": "2026-11-23"}
         self.stack.enter_context(patch.object(process_ema, "build_btc_context", side_effect=lambda: dict(self.btc)))
         self.stack.enter_context(redirect_stdout(io.StringIO()))
@@ -102,12 +100,6 @@ class ProcessorSessions(unittest.TestCase):
             "SMA 5": 100, "SMA 20": 100, "SMA 50": 100, "SMA 200": 100,
         }
         self.write_snapshot("2026-11-20")
-        with self.history.open("w", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=["date", "above_5d", "above_20d", "above_50d", "above_200d"])
-            writer.writeheader()
-            for day in process_ema._exchange_sessions("2026-11-13", "2026-11-19"):
-                writer.writerow({"date": day, **dict.fromkeys(writer.fieldnames[1:], 60)})
-
     def write_snapshot(self, day):
         for prefix, symbol in (("Weekly EMA Values", "TEST"), ("Index_ETFs", "SPY")):
             with (self.root / f"{prefix}_{day}.csv").open("w", newline="") as handle:
@@ -116,15 +108,10 @@ class ProcessorSessions(unittest.TestCase):
                 writer.writerow({**self.stock, "Symbol": symbol})
         (self.root / f"VIX_{day}.json").write_text(json.dumps({"level": 20, "change": 1}))
 
-    def test_btc_refresh_preserves_equity_payload_history_and_provenance(self):
+    def test_btc_refresh_preserves_equity_payload_and_discards_retired_keys(self):
         process_ema.main([], now=instant("2026-11-20T22:00:00+00:00"))
         original = json.loads(self.output.read_text())
-        guidance = original["breadth_context"]["guidance"]
-        self.assertEqual(guidance["consecutive_sessions"], 1)
-        self.assertEqual(guidance["change_5_sessions"]["above_50d"], -60)
-        saved_history = self.history.read_bytes()
-        manifest = self.history.with_suffix(".provenance.json")
-        saved_manifest = manifest.read_bytes()
+        self.output.write_text(json.dumps({**original, "breadth_context": {}, "breadth_preview": {}}))
         self.write_snapshot("2026-11-23")  # A stale legacy input must not advance the panel.
         for timestamp in ("2026-11-21T21:00:00+00:00", "2026-11-23T01:23:00+00:00", "2026-11-23T17:00:00+00:00"):
             self.btc["price"] += 100
@@ -134,12 +121,9 @@ class ProcessorSessions(unittest.TestCase):
             expected = copy.deepcopy(original)
             expected["index_context"][-1] = updated["index_context"][-1]
             self.assertEqual(updated, expected)
-            self.assertEqual(self.history.read_bytes(), saved_history)
-            self.assertEqual(manifest.read_bytes(), saved_manifest)
         process_ema.main([], now=instant("2026-11-23T22:00:00+00:00"))
         updated = json.loads(self.output.read_text())
         self.assertEqual(updated["meta"]["date"], "2026-11-23")
-        self.assertEqual(updated["breadth_context"]["guidance"]["consecutive_sessions"], 2)
 
     def test_repairs_future_payload_and_ignores_closed_day_inputs(self):
         for day in ("2026-11-21", "2026-11-22", "2026-11-23"):
@@ -148,8 +132,6 @@ class ProcessorSessions(unittest.TestCase):
         process_ema.main(["--btc-only"], now=instant("2026-11-23T01:23:00+00:00"))
         updated = json.loads(self.output.read_text())
         self.assertEqual(updated["meta"]["date"], "2026-11-20")
-        self.assertEqual(updated["breadth_context"]["guidance"]["as_of"], "2026-11-20")
-        self.assertEqual(updated["breadth_context"]["guidance"]["consecutive_sessions"], 1)
 
     def test_index_and_vix_cannot_use_a_different_session(self):
         self.write_snapshot("2026-11-23")
@@ -165,11 +147,6 @@ class ProcessorSessions(unittest.TestCase):
             process_ema.main([], now=instant("2026-11-23T17:00:00+00:00"))
         self.assertFalse(self.output.exists())
 
-    def test_history_append_rejects_unfinished_session(self):
-        previous = self.history.read_bytes()
-        process_ema._append_breadth_history("2026-11-23", {}, now=instant("2026-11-23T17:00:00+00:00"))
-        self.assertEqual(self.history.read_bytes(), previous)
-
     def test_missing_close_is_reported_without_advancing_equities(self):
         process_ema.main([], now=instant("2026-11-20T22:00:00+00:00"))
         original = json.loads(self.output.read_text())
@@ -179,13 +156,10 @@ class ProcessorSessions(unittest.TestCase):
             "market_overview": {"bias_label": "Old signal"},
         }
         self.output.write_text(json.dumps(original))
-        history = self.history.read_bytes()
         process_ema.main(["--btc-only"], now=instant("2026-11-24T05:08:00+00:00"))
         updated = json.loads(self.output.read_text())
         self.assertEqual(updated["meta"]["date"], "2026-11-20")
         self.assertEqual(updated["meta"]["latest_completed_session"], "2026-11-23")
-        self.assertEqual(updated["breadth_context"], original["breadth_context"])
-        self.assertEqual(self.history.read_bytes(), history)
         self.assertNotIn("ai_summary", updated)
 
     def test_btc_refresh_removes_legacy_summary_even_without_btc_data(self):

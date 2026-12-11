@@ -2,21 +2,12 @@ name: Update EMA Scanner
 
 on:
   schedule:
-    # UTC slots correspond to 4/6/8/10 p.m. EST (one hour later in EDT).
-    # The independent late slots still land before New York midnight in both.
-    # NYSE session checks below exclude holidays and protect against queue delays.
-    - cron: '17 21,23 * * 1-5'
-    - cron: '17 1,3 * * 2-6'
+    - cron: '17 21 * * 1-5' # After the regular US stock close.
   workflow_run:
     workflows: ["Update price data"]
     types: [completed]
     branches: [main]
   workflow_dispatch:
-    inputs:
-      refresh_breadth_now:
-        description: Capture a provisional breadth snapshot now
-        type: boolean
-        default: false
 
 concurrency:
   group: ema-scanner-update
@@ -51,7 +42,7 @@ jobs:
 
       - name: Capture and check stock coverage
         id: stocks
-        run: python -m scripts.breadth_capture capture "$RUNNER_TEMP/ema-stocks"
+        run: python -m scripts.scanner_capture capture "$RUNNER_TEMP/ema-stocks"
 
       - name: Retain stock source before optional work
         if: steps.stocks.outputs.session != ''
@@ -68,7 +59,7 @@ jobs:
         timeout-minutes: 3
         env:
           SESSION: ${{ steps.stocks.outputs.session }}
-        run: python -m scripts.breadth_capture context "$RUNNER_TEMP/ema-context" --session "$SESSION"
+        run: python -m scripts.scanner_capture context "$RUNNER_TEMP/ema-context" --session "$SESSION"
 
       - name: Retain optional context separately
         if: steps.stocks.outputs.session != ''
@@ -126,7 +117,7 @@ jobs:
           if [ -n "$EXPECTED_CAPTURE" ] && [ "$RETAINED_OUTCOME" != success ]; then
             python scripts/process_ema.py --btc-only
           else
-            python -m scripts.breadth_capture publish "$RUNNER_TEMP/ema-publish"
+            python -m scripts.scanner_capture publish "$RUNNER_TEMP/ema-publish"
           fi
 
       - name: Generate optional equity summary
@@ -136,10 +127,6 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
         run: python scripts/generate_summary.py
-
-      - name: Refresh provisional breadth on request
-        if: inputs.refresh_breadth_now == true
-        run: python scripts/refresh_breadth.py
 
       - name: Update cache-bust timestamps
         run: |
@@ -155,7 +142,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f csv/ data/scanner_data.json data/breadth_top300_history.csv data/breadth_top300_history.provenance.json ema-scanner.html dividend-tracker.html
+          git add -f csv/ data/scanner_data.json ema-scanner.html dividend-tracker.html
           git diff --cached --quiet && echo "No changes" && exit 0
           git commit -m "Update EMA scanner data $(date -u +'%Y-%m-%d %H:%M')"
           git pull --rebase --autostash
@@ -169,4 +156,4 @@ jobs:
 
       - name: Verify expected equity close was published
         if: github.event_name == 'schedule'
-        run: python -m scripts.breadth_capture check-latest
+        run: python -m scripts.scanner_capture check-latest
