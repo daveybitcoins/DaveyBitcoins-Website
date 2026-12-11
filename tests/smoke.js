@@ -112,6 +112,36 @@ const checks = [
       if (!renderedValuationRow?.includes(valuationRow.fwd_pe.toFixed(1))) {
         throw new Error(`${valuationRow.symbol} next-FY P/E is not rendered from the reconciled scanner value`);
       }
+      const genesis = page.locator('#tab-genesis');
+      const genesisRows = genesis.locator('tbody tr');
+      await page.getByRole('button', { name: 'Genesis Watch', exact: true }).click();
+      if (!await genesis.isVisible() || await genesisRows.count() !== 128) {
+        throw new Error('Genesis Watch must show the 128 original screen results');
+      }
+      if (!(await genesis.innerText()).includes('Snapshot: Dec 10, 2026 close.') ||
+          !(await genesis.innerText()).includes('VKTX follow-up: $40.39 close · $25.67 Genesis Line')) {
+        throw new Error('Genesis Watch snapshot date and standalone VKTX check must be visible');
+      }
+      if (await genesisRows.first().locator('td').first().textContent() !== 'ZBRA') {
+        throw new Error('Genesis Watch should default to largest market cap first');
+      }
+      const search = genesis.getByRole('textbox', { name: 'Search ticker or company name' });
+      await search.fill('TMDX');
+      if (await genesisRows.count() !== 1 || !await genesisRows.first().getByText('TMDX', { exact: true }).isVisible()) {
+        throw new Error('Genesis Watch ticker search did not match TMDX');
+      }
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => document.querySelector('#tab-genesis')?.classList.contains('active'));
+      if (await search.inputValue() !== 'TMDX' || await genesisRows.count() !== 1) {
+        throw new Error('Genesis Watch does not restore its tab and search from the URL');
+      }
+      await search.fill('');
+      await genesis.getByRole('button', { name: '% vs. line', exact: true }).press('Enter');
+      const differences = await genesisRows.evaluateAll(rows => rows.map(row => parseFloat(row.cells[5].textContent)));
+      if (differences.some((value, i) => i > 0 && value > differences[i - 1])) {
+        throw new Error('Genesis Watch percentage column did not sort descending by keyboard');
+      }
+      await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
       if (await page.locator('.risk-bar-wrap[data-risk-asset="QQQ"]').count()) {
         throw new Error('QQQ risk gauge should not appear in market context');
       }

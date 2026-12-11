@@ -46,7 +46,7 @@
         // Restore active tab
         var tab = params.get("tab");
         if (tab) {
-            var tabBtn = document.querySelector('.tab[data-tab="' + tab + '"]');
+            var tabBtn = Array.from(document.querySelectorAll(".tab")).find(btn => btn.dataset.tab === tab);
             if (tabBtn) {
                 document.querySelectorAll(".tab").forEach(function(b) { b.classList.remove("active"); });
                 document.querySelectorAll(".tab-content").forEach(function(s) { s.classList.remove("active"); });
@@ -134,8 +134,9 @@
     // === INIT ===
     async function init() {
         try {
-            const [scannerResp] = await Promise.all([
+            const [scannerResp, genesis] = await Promise.all([
                 fetch("data/scanner_data.json?v=" + Date.now()),
+                loadGenesisWatch(),
                 computeBtcRisk(),
                 computeSpyRisk()
             ]);
@@ -146,6 +147,7 @@
                 `<span class="pill pill-date">Data: ${DATA.meta.date}</span><span class="pill pill-count">${DATA.meta.total_stocks} stocks</span>`;
             renderIndexHeader();
             renderAll();
+            renderGenesisWatch(genesis);
             setupTabs();
             setupScrollFade();
             requestAnimationFrame(sizeTableWraps);
@@ -541,7 +543,7 @@
         let html = '<div class="toolbar">';
         html += '<div class="ticker-search-wrap" data-tab-id="' + tabId + '">';
         html += '<div class="ticker-chips" id="chips-' + tabId + '"></div>';
-        html += '<input type="text" class="search-input" placeholder="Search ticker or name\u2026" data-tab-id="' + tabId + '">';
+        html += '<input type="text" class="search-input" aria-label="Search ticker or company name" placeholder="Search ticker or name\u2026" data-tab-id="' + tabId + '">';
         html += '<div class="ticker-dropdown" id="dropdown-' + tabId + '"></div>';
         html += '</div>';
         if (filterHeaders.some((h) => h.key === "sector")) {
@@ -1049,6 +1051,80 @@
         registerTab("scanner", data, "scanner-table", renderRow);
         makeSortable(document.getElementById("scanner-table"), data, "scanner", renderRow, headers);
         setupToolbar("scanner");
+    }
+
+    // === GENESIS WATCH ===
+    async function loadGenesisWatch() {
+        try {
+            const response = await fetch("/data/genesis_watch.json", {
+                cache: "no-cache", signal: AbortSignal.timeout(4000)
+            });
+            if (!response.ok) return null;
+            const snapshot = await response.json();
+            const valid = row => row && typeof row.symbol === "string" && typeof row.name === "string" &&
+                [row.price, row.genesis, row.distance_pct].every(Number.isFinite) &&
+                row.price > 0 && row.genesis > 0;
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(snapshot.as_of || "") ||
+                !Array.isArray(snapshot.rows) || !snapshot.rows.length ||
+                !Number.isInteger(snapshot.screened) || snapshot.screened < snapshot.rows.length ||
+                !snapshot.rows.every(row => valid(row) && Number.isFinite(row.mkt_cap_b))) return null;
+            return snapshot;
+        } catch {
+            return null;
+        }
+    }
+
+    function renderGenesisWatch(snapshot) {
+        const el = document.getElementById("tab-genesis");
+        if (!el) return;
+        if (!snapshot) {
+            el.innerHTML = '<div class="card"><h2>Genesis Watch</h2><p>The watchlist is unavailable right now. Refresh the page to try again.</p></div>';
+            return;
+        }
+        const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" })
+            .format(new Date(snapshot.as_of + "T00:00:00Z"));
+        const data = snapshot.rows.slice().sort((a, b) => b.mkt_cap_b - a.mkt_cap_b);
+        const followUp = snapshot.follow_up;
+        const headers = [
+            { label: "Ticker", key: "symbol" },
+            { label: "Company", key: "name" },
+            { label: "Est. market cap", key: "mkt_cap_b", defaultAsc: false },
+            { label: "Close", key: "price" },
+            { label: "Genesis Line", key: "genesis" },
+            { label: "% vs. line", key: "distance_pct", defaultAsc: false },
+            { label: "History anchor", key: "anchor" },
+        ];
+        const renderRow = row => `<tr>
+            <td><strong>${escapeHtml(row.symbol)}</strong></td>
+            <td class="name-cell" title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</td>
+            <td class="num">${fmtCap(row.mkt_cap_b)}</td>
+            <td class="num">${fmtPrice(row.price)}</td>
+            <td class="num">${fmtPrice(row.genesis)}</td>
+            ${pctCell(row.distance_pct)}
+            <td>${escapeHtml(row.anchor)}</td>
+        </tr>`;
+        el.innerHTML = `
+            <div class="card">
+                <h2>Genesis Watch</h2>
+                <p><strong>Snapshot: ${escapeHtml(date)} close.</strong> ${data.length} of ${snapshot.screened} selected U.S.-listed stocks screened were above their line. Ranked by estimated market cap, largest first ($500M–$15B screen). Not live or part of the daily EMA refresh.</p>
+                ${followUp ? `<p><strong>VKTX follow-up:</strong> ${fmtPrice(followUp.price)} close · ${fmtPrice(followUp.genesis)} Genesis Line · <strong>${fmtPct(followUp.distance_pct)}</strong> vs. line. Tracked separately from the original screen.</p>` : ""}
+                <details>
+                    <summary>How the Genesis Line is calculated</summary>
+                    <p>It’s an approximation of volume-weighted average price (VWAP) from the history anchor, using each session’s (high + low + close) ÷ 3 weighted by trading volume. The original screen uses the earliest retained session; mergers or symbol changes can link older histories. Above the line is not a buy signal or proof of a recent reclaim.</p>
+                    <p>Daily prices and volume: Yahoo Finance. Original market cap estimates: Nasdaq Stock Screener, scaled to the snapshot close.</p>
+                </details>
+                ${buildToolbar("genesis", data, headers)}
+                <div class="table-wrap" role="region" aria-label="Genesis Watch results" tabindex="0">
+                    <table id="genesis-table">
+                        <thead><tr>${headers.map(h => `<th scope="col"><button type="button" class="multi-select-btn" data-genesis-sort="${h.key}">${h.label}</button></th>`).join("")}</tr></thead>
+                        <tbody>${data.map(renderRow).join("")}</tbody>
+                    </table>
+                </div>
+            </div>`;
+        registerTab("genesis", data, "genesis-table", renderRow);
+        const table = document.getElementById("genesis-table");
+        makeSortable(table, data, "genesis", renderRow, headers);
+        setupToolbar("genesis");
     }
 
     // === PULLBACKS & ENTRIES ===
