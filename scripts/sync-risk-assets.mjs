@@ -232,10 +232,9 @@ function syncEmaScanner() {
 
   const dataDirectory = resolve(publicDirectory, "data");
   mkdirSync(dataDirectory, { recursive: true });
-  copyFileSync(
-    resolve(repositoryRoot, "data/scanner_data.json"),
-    resolve(dataDirectory, "scanner_data.json"),
-  );
+  for (const file of ["scanner_data.json", "genesis_watch.json"]) {
+    copyFileSync(resolve(repositoryRoot, "data", file), resolve(dataDirectory, file));
+  }
 
 }
 

@@ -22,6 +22,7 @@ export const metadata: Metadata = {
 const tabs = [
   ["dashboard", "Dashboard"],
   ["scanner", "Full Scanner"],
+  ["genesis", "Genesis Watch"],
   ["pullbacks", "Pullbacks & Entries"],
   ["momentum", "Momentum Leaders"],
   ["bears", "Bear List"],
