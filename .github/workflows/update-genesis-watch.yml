@@ -1,0 +1,56 @@
+name: Update Genesis Watch
+
+on:
+  schedule:
+    - cron: '47 21 * * 1-5' # At least 47 minutes after the US regular close.
+    - cron: '37 2 * * 2-6'   # Retry the prior session if capture/publish was missed.
+    - cron: '32 11 * * 1-6'  # Final catch-up before the next regular open.
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/update-genesis-watch.yml'
+      - 'scripts/update_genesis_watch.py'
+      - 'data/genesis_universe.json'
+
+concurrency:
+  group: genesis-watch-update-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install exchange calendar
+        run: pip install pandas==2.3.3 exchange-calendars==4.11.2
+      - name: Verify daily bars and build watchlist
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            python scripts/update_genesis_watch.py --output "$RUNNER_TEMP/genesis_watch.json"
+          else
+            python scripts/update_genesis_watch.py
+          fi
+      - name: Commit and push only the verified Genesis snapshot
+        if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/genesis_watch.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Refresh Genesis Watch for the latest completed stock session"
+          for attempt in 1 2 3; do
+            git pull --rebase
+            if git push; then exit 0; fi
+            sleep 5
+          done
+          exit 1

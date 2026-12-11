@@ -133,10 +133,10 @@
 
     // === INIT ===
     async function init() {
+        const genesis = loadGenesisWatch();
         try {
-            const [scannerResp, genesis] = await Promise.all([
+            const [scannerResp] = await Promise.all([
                 fetch("data/scanner_data.json?v=" + Date.now()),
-                loadGenesisWatch(),
                 computeBtcRisk(),
                 computeSpyRisk()
             ]);
@@ -147,11 +147,21 @@
                 `<span class="pill pill-date">Data: ${DATA.meta.date}</span><span class="pill pill-count">${DATA.meta.total_stocks} stocks</span>`;
             renderIndexHeader();
             renderAll();
-            renderGenesisWatch(genesis);
             setupTabs();
             setupScrollFade();
             requestAnimationFrame(sizeTableWraps);
             restoreFromURL();
+            // A slow or invalid watch snapshot must not block the core scanner.
+            void genesis.then(snapshot => {
+                try {
+                    renderGenesisWatch(snapshot);
+                    setupScrollFade(document.getElementById("tab-genesis"));
+                    if (document.querySelector('.tab.active')?.dataset.tab === "genesis") restoreFromURL();
+                    requestAnimationFrame(sizeTableWraps);
+                } catch {
+                    renderGenesisWatch(null);
+                }
+            });
         } catch (err) {
             document.getElementById("loading").textContent =
                 "Error loading data. Run: python3 scripts/process_ema.py";
@@ -1064,10 +1074,12 @@
             const valid = row => row && typeof row.symbol === "string" && typeof row.name === "string" &&
                 [row.price, row.genesis, row.distance_pct].every(Number.isFinite) &&
                 row.price > 0 && row.genesis > 0;
+            const parsed = new Date(snapshot.as_of + "T00:00:00Z");
             if (!/^\d{4}-\d{2}-\d{2}$/.test(snapshot.as_of || "") ||
-                !Array.isArray(snapshot.rows) || !snapshot.rows.length ||
+                !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== snapshot.as_of ||
+                snapshot.band_pct !== 10 || !Array.isArray(snapshot.rows) ||
                 !Number.isInteger(snapshot.screened) || snapshot.screened < snapshot.rows.length ||
-                !snapshot.rows.every(row => valid(row) && Number.isFinite(row.mkt_cap_b))) return null;
+                !snapshot.rows.every(row => valid(row) && Math.abs(row.distance_pct) <= 10 && Number.isFinite(row.mkt_cap_b))) return null;
             return snapshot;
         } catch {
             return null;
@@ -1083,7 +1095,7 @@
         }
         const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" })
             .format(new Date(snapshot.as_of + "T00:00:00Z"));
-        const data = snapshot.rows.slice().sort((a, b) => b.mkt_cap_b - a.mkt_cap_b);
+        const data = snapshot.rows.slice().sort((a, b) => Math.abs(a.distance_pct) - Math.abs(b.distance_pct) || a.symbol.localeCompare(b.symbol));
         const headers = [
             { label: "Ticker", key: "symbol" },
             { label: "Company", key: "name" },
@@ -1105,11 +1117,13 @@
         el.innerHTML = `
             <div class="card">
                 <h2>Genesis Watch</h2>
-                <p><strong>Snapshot: ${escapeHtml(date)} close.</strong> ${data.length} of ${snapshot.screened} selected U.S.-listed stocks screened were above their line. Ranked by estimated market cap, largest first ($500M–$15B screen). Not live or part of the daily EMA refresh.</p>
+                <p><strong>Last verified close: ${escapeHtml(date)}.</strong> ${data.length} within ±10% of their line, closest first. ${snapshot.screened} of ${snapshot.universe} tracked symbols checked. Refreshes after completed U.S. stock sessions, independently of the Full Scanner.</p>
+                ${snapshot.unavailable?.length ? `<p>No verified bar: ${escapeHtml(snapshot.unavailable.join(", "))}.</p>` : ""}
+                ${data.length ? "" : "<p>No eligible stocks closed within 10% of their line.</p>"}
                 <details>
                     <summary>How the Genesis Line is calculated</summary>
-                    <p>It’s an approximation of volume-weighted average price (VWAP) from the history anchor, using each session’s (high + low + close) ÷ 3 weighted by trading volume. The original screen uses the earliest retained session; mergers or symbol changes can link older histories. Above the line is not a buy signal or proof of a recent reclaim.</p>
-                    <p>Daily prices and volume: Yahoo Finance. Original market cap estimates: Nasdaq Stock Screener, scaled to the snapshot close.</p>
+                    <p>It’s an approximation of volume-weighted average price (VWAP) from the history anchor, using each session’s (high + low + close) ÷ 3 weighted by trading volume. The watch starts from the published research list and separately researched names, not the full market. The earliest retained or verified listing anchors can include older histories after mergers or symbol changes. Above the line is not a buy signal or proof of a recent reclaim.</p>
+                    <p>Daily prices and volume: Yahoo Finance. Estimates use a $500M–$15B market-cap range and at least $5M median daily dollar volume over 20 sessions. Market caps are based on reference share counts, not live share totals.</p>
                 </details>
                 ${buildToolbar("genesis", data, headers)}
                 <div class="table-wrap" role="region" aria-label="Genesis Watch results" tabindex="0">
@@ -1589,8 +1603,8 @@
     window.addEventListener("resize", sizeTableWraps);
 
     // === SCROLL FADE DETECTION ===
-    function setupScrollFade() {
-        document.querySelectorAll(".table-wrap").forEach((wrap) => {
+    function setupScrollFade(root = document) {
+        root?.querySelectorAll(".table-wrap").forEach((wrap) => {
             const check = () => {
                 const atEnd = wrap.scrollLeft + wrap.clientWidth >= wrap.scrollWidth - 5;
                 wrap.classList.toggle("scrolled-end", atEnd);
