@@ -118,9 +118,10 @@ const checks = [
       if (!await genesis.isVisible() || await genesisRows.count() !== 128) {
         throw new Error('Genesis Watch must show the 128 original screen results');
       }
-      if (!(await genesis.innerText()).includes('Snapshot: Dec 10, 2026 close.') ||
-          !(await genesis.innerText()).includes('VKTX follow-up: $40.39 close · $25.67 Genesis Line')) {
-        throw new Error('Genesis Watch snapshot date and standalone VKTX check must be visible');
+      const genesisText = await genesis.innerText();
+      if (!genesisText.includes('Snapshot: Dec 10, 2026 close.') ||
+          genesisText.includes('VKTX follow-up')) {
+        throw new Error('Genesis Watch should show its snapshot date without a ticker-specific note');
       }
       if (await genesisRows.first().locator('td').first().textContent() !== 'ZBRA') {
         throw new Error('Genesis Watch should default to largest market cap first');

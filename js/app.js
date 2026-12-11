@@ -1084,7 +1084,6 @@
         const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" })
             .format(new Date(snapshot.as_of + "T00:00:00Z"));
         const data = snapshot.rows.slice().sort((a, b) => b.mkt_cap_b - a.mkt_cap_b);
-        const followUp = snapshot.follow_up;
         const headers = [
             { label: "Ticker", key: "symbol" },
             { label: "Company", key: "name" },
@@ -1107,7 +1106,6 @@
             <div class="card">
                 <h2>Genesis Watch</h2>
                 <p><strong>Snapshot: ${escapeHtml(date)} close.</strong> ${data.length} of ${snapshot.screened} selected U.S.-listed stocks screened were above their line. Ranked by estimated market cap, largest first ($500M–$15B screen). Not live or part of the daily EMA refresh.</p>
-                ${followUp ? `<p><strong>VKTX follow-up:</strong> ${fmtPrice(followUp.price)} close · ${fmtPrice(followUp.genesis)} Genesis Line · <strong>${fmtPct(followUp.distance_pct)}</strong> vs. line. Tracked separately from the original screen.</p>` : ""}
                 <details>
                     <summary>How the Genesis Line is calculated</summary>
                     <p>It’s an approximation of volume-weighted average price (VWAP) from the history anchor, using each session’s (high + low + close) ÷ 3 weighted by trading volume. The original screen uses the earliest retained session; mergers or symbol changes can link older histories. Above the line is not a buy signal or proof of a recent reclaim.</p>
