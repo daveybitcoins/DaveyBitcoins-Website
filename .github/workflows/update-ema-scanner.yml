@@ -3,6 +3,7 @@ name: Update EMA Scanner
 on:
   schedule:
     - cron: '17 21 * * 1-5' # After the regular US stock close.
+    - cron: '37 11 * * 1-5' # Verified prior close retry before the next regular open.
   workflow_run:
     workflows: ["Update price data"]
     types: [completed]

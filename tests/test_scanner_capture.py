@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts import scanner_capture as capture, fetch_ema, process_ema
+from scripts import scanner_capture as capture, fetch_ema, process_ema, scanner_bars
 
 
 def instant(value):
@@ -21,7 +21,8 @@ BEFORE_MIDNIGHT = instant("2026-12-10T04:59:59+00:00")
 AFTER_MIDNIGHT = instant("2026-12-10T05:00:00+00:00")
 
 
-def stock_rows():
+def stock_rows(session=DAY):
+    opening = scanner_bars.utc_open(session)
     for i in range(300):
         yield {
             "Symbol": f"E{i:03d}", "Description": f"Stock {i}",
@@ -30,7 +31,7 @@ def stock_rows():
             "Exponential Moving Average (13) 1 week": 100,
             "Exponential Moving Average (21) 1 week": 100,
             "SMA 5": 100, "SMA 20": 100, "SMA 50": 100,
-            "SMA 200": "",
+            "SMA 200": "", scanner_bars.BAR_TIME: opening, scanner_bars.BAR_OFFSET: 0,
         }
 
 
@@ -50,8 +51,13 @@ class ScannerCapture(unittest.TestCase):
             stack.enter_context(patch.object(process_ema, name, str(value)))
         stack.enter_context(patch.object(process_ema, "build_btc_context", return_value=None))
         self.fetch = stack.enter_context(patch.object(fetch_ema, "fetch_data"))
+        self.session = DAY
+        def remember(frame, session):
+            self.session = session
+            return frame
+        stack.enter_context(patch.object(scanner_bars, "snapshots", side_effect=remember))
         self.rows = stack.enter_context(patch.object(fetch_ema, "build_csv_rows",
-                                                    side_effect=lambda _: list(stock_rows())))
+                                                    side_effect=lambda *_: list(stock_rows(self.session))))
 
     def record(self, instant_=BEFORE_MIDNIGHT):
         return capture.capture(self.artifact, clock=lambda: instant_)
@@ -79,7 +85,7 @@ class ScannerCapture(unittest.TestCase):
         self.fetch.assert_called_once()
 
     def test_thin_capture_never_gets_manifest_and_cannot_overwrite(self):
-        self.rows.side_effect = lambda _: list(stock_rows())[:299]
+        self.rows.side_effect = lambda *_: list(stock_rows())[:299]
         with self.assertRaisesRegex(ValueError, "300 distinct"):
             self.record()
         self.assertFalse((self.artifact / capture.MANIFEST).exists())
@@ -88,18 +94,31 @@ class ScannerCapture(unittest.TestCase):
     def test_duplicate_symbols_are_rejected_even_if_300_rows(self):
         rows = list(stock_rows())
         rows[1]["Symbol"] = rows[0]["Symbol"]
-        self.rows.side_effect = lambda _: rows
+        self.rows.side_effect = lambda *_: rows
         with self.assertRaisesRegex(ValueError, "300 distinct"):
             self.record()
 
-    def test_holiday_next_day_and_fetch_crossing_midnight_are_not_backdated(self):
-        self.assertIsNone(self.record(AFTER_MIDNIGHT))
-        self.assertIsNone(self.record(instant("2026-12-25T21:30:00+00:00")))
-        self.fetch.assert_not_called()
+    def test_fresh_capture_can_cross_midnight_and_keep_the_completed_date(self):
         times = iter((BEFORE_MIDNIGHT, AFTER_MIDNIGHT))
-        with self.assertRaisesRegex(ValueError, "outside"):
+        self.assertEqual(capture.capture(self.artifact, clock=lambda: next(times)), DAY)
+        manifest, _ = capture.verify_package(self.artifact / capture.MANIFEST, AFTER_MIDNIGHT)
+        self.assertEqual(manifest["captured_at"], AFTER_MIDNIGHT.isoformat())
+        self.assertEqual(manifest["regular_bar_open"], scanner_bars.utc_open(DAY))
+
+    def test_exchange_advancing_during_request_rejects_capture(self):
+        times = iter((AFTER_MIDNIGHT, instant("2026-12-10T22:00:00+00:00")))
+        with self.assertRaisesRegex(ValueError, "changed during capture"):
             capture.capture(self.artifact, clock=lambda: next(times))
-        self.assertFalse((self.artifact / capture.MANIFEST).exists())
+
+    def test_single_mixed_or_missing_daily_timestamp_rejects_entire_scan(self):
+        for timestamp in ("", scanner_bars.utc_open("2026-12-10")):
+            rows = list(stock_rows())
+            rows[1][scanner_bars.BAR_TIME] = timestamp
+            self.rows.side_effect = lambda *_: rows
+            with self.assertRaisesRegex(ValueError, "lack a dated regular bar"):
+                self.record()
+            self.assertFalse((self.artifact / capture.MANIFEST).exists())
+            self.assertFalse(self.output.exists())
 
     def test_modified_content_and_metadata_are_rejected(self):
         self.record()
