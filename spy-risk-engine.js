@@ -112,7 +112,7 @@ function valuationFreshness(valuation, now = Date.now()) {
   if (valuation === undefined) return { status: 'loading' };
   if (valuation === null) return { status: 'unavailable' };
   const asOf = valuation.as_of;
-  const eps = valuation.forward_12m_eps;
+  const eps = valuation.forward_12m_eps_spy;
   if (typeof asOf !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(asOf) ||
       !Number.isFinite(eps) || eps <= 0) return { status: 'invalid' };
   const reportMs = Date.parse(asOf + 'T00:00:00Z');
@@ -130,10 +130,10 @@ function renderForwardPE(price, valuation, now = Date.now()) {
   const state = valuationFreshness(valuation, now);
   const prefix = 'Approx. forward 12M P/E: ';
   const dated = state.asOf ? 'EPS as of ' + state.asOf + ' (' + state.ageDays + ' days old)' : '';
-  const multiple = price * 10 / state.eps;
+  const multiple = price / state.eps;
   el.dataset.valuationStatus = state.status;
   if (state.status === 'fresh' && Number.isFinite(price) && price > 0 && Number.isFinite(multiple)) {
-    el.textContent = prefix + multiple.toFixed(1) + '× · $' + state.eps.toFixed(2) + ' ' + dated;
+    el.textContent = prefix + multiple.toFixed(1) + '× · $' + state.eps.toFixed(2) + ' SPY-equivalent ' + dated;
   } else if (state.status === 'stale') {
     el.textContent = prefix + 'unavailable · stale ' + dated;
   } else if (state.status === 'loading') {

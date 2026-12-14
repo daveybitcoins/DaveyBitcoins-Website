@@ -317,6 +317,20 @@ def validate_valuation(today=None):
     implied_pe = float(data["reference_spx_close"]) / float(data["forward_12m_eps"])
     if abs(implied_pe - float(data["reported_forward_pe"])) > 0.05:
         fail("spy valuation forward EPS does not reconcile to the reported P/E")
+    normalized_fields = ("reference_spy_close", "forward_12m_eps_spy")
+    if any(key in data for key in normalized_fields):
+        require_keys(data, normalized_fields, "SPY normalization")
+        session = date.fromisoformat(data["reference_close_date"])
+        report = date.fromisoformat(data["as_of"])
+        if not 0 <= (report - session).days <= 10:
+            fail("SPY normalization must use the report reference session")
+        close, eps = (data[key] for key in normalized_fields)
+        if not is_number(close) or not is_number(eps) or eps <= 0:
+            fail("invalid SPY close or normalized EPS")
+        if not 0.08 < close / data["reference_spx_close"] < 0.12:
+            fail("invalid SPY-to-SPX conversion")
+        if abs(close / data["reported_forward_pe"] - eps) > 0.000001:
+            fail("SPY-normalized forward EPS does not reconcile to the reported P/E")
     if int(data["current_year"]) != int(data["actual_year"]) + 1:
         fail("spy valuation current_year must follow actual_year")
     if int(data["next_year"]) != int(data["current_year"]) + 1:

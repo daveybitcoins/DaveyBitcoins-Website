@@ -66,15 +66,13 @@ function BandChart({ data: { prices, anchor } }: { data: BandData }) {
   const [selectedMs, setSelectedMs] = useState<number | null>(null);
   const uid = useId().replaceAll(":", "");
   const model = useMemo(() => buildBandModel(prices, anchor, growth, horizon), [prices, anchor, growth, horizon]);
-  // Convert index EPS valuation scenarios to approximate SPY prices.
-  const scale = 0.1;
   const format = (value: number) => `$${number(value, 2)}`;
   const formatMarker = (value: number) => `$${number(value)}`;
   const minPE = PE_MULTIPLES[0];
   const maxPE = PE_MULTIPLES[PE_MULTIPLES.length - 1];
   const bandRange = `${minPE}×–${maxPE}×`;
   const projectionMarkers = model.projected.filter(point => point.ms < model.end && new Date(point.ms).getUTCMonth() % 3 === 0 && new Date(point.ms).getUTCDate() === 1);
-  const values = [...model.history.map(point => point.price), ...model.samples.flatMap(point => [point.eps * minPE * scale, point.eps * maxPE * scale])];
+  const values = [...model.history.map(point => point.price), ...model.samples.flatMap(point => [point.eps * minPE, point.eps * maxPE])];
   const low = Math.min(...values);
   const high = Math.max(...values);
   const step = Math.pow(10, Math.floor(Math.log10((high - low) / 5)));
@@ -86,7 +84,7 @@ function BandChart({ data: { prices, anchor } }: { data: BandData }) {
   // scenarios need more space between their lower bands.
   const shortestQuarter = Math.min(...projectionMarkers.slice(1).map((point, i) => point.ms - projectionMarkers[i].ms));
   const plotWidth = Math.max(916, (model.end - model.start) / shortestQuarter * 80);
-  const tightestBandGap = Math.min(...model.projected.map(point => point.eps)) * (PE_MULTIPLES[1] - minPE) * scale;
+  const tightestBandGap = Math.min(...model.projected.map(point => point.eps)) * (PE_MULTIPLES[1] - minPE);
   const plotHeight = Math.max(374, (max - min) / tightestBandGap * 30);
   const PLOT = { left: 72, right: 72 + plotWidth, top: 64, bottom: 64 + plotHeight };
   const width = PLOT.right + 72;
@@ -101,7 +99,7 @@ function BandChart({ data: { prices, anchor } }: { data: BandData }) {
     tick.setUTCMonth(tick.getUTCMonth() + (horizon === 1 ? 3 : 6));
   }
   const line = (points: { ms: number; value: number }[]) => points.map((point, index) => `${index ? "L" : "M"}${x(point.ms).toFixed(2)},${y(point.value).toFixed(2)}`).join(" ");
-  const bandPath = (points: { ms: number; eps: number }[], pe: number) => line(points.map(point => ({ ms: point.ms, value: point.eps * pe * scale })));
+  const bandPath = (points: { ms: number; eps: number }[], pe: number) => line(points.map(point => ({ ms: point.ms, value: point.eps * pe })));
   const pricePath = line(model.history.map(point => ({ ms: point.ms, value: point.price })));
   const area = (points: { ms: number; eps: number }[]) => `${bandPath(points, maxPE)} ${bandPath([...points].reverse(), minPE).replace(/^M/, "L")} Z`;
   const inspectMs = Math.max(model.start, Math.min(model.end, Math.round((selectedMs ?? model.last.ms) / 86400000) * 86400000));
@@ -114,7 +112,7 @@ function BandChart({ data: { prices, anchor } }: { data: BandData }) {
   const currentEps = modeledEPS(anchor, model.last.ms, growth);
   // Falling-EPS scenarios can compress the endpoint labels. Keep their text
   // separated and connect each label to its actual band endpoint.
-  const bandLabels = [...PE_MULTIPLES].reverse().map(pe => ({ pe, position: y(endEps * pe * scale) }));
+  const bandLabels = [...PE_MULTIPLES].reverse().map(pe => ({ pe, position: y(endEps * pe) }));
   for (let i = 1; i < bandLabels.length; i++) bandLabels[i].position = Math.max(bandLabels[i].position, bandLabels[i - 1].position + 22);
   const labelOverflow = Math.max(0, bandLabels.at(-1)!.position - PLOT.bottom + 4);
   for (const label of bandLabels) label.position -= labelOverflow;
@@ -122,8 +120,8 @@ function BandChart({ data: { prices, anchor } }: { data: BandData }) {
   return <>
     <div className="vb-stats">
       <div><span>Latest saved SPY</span><strong className="vb-current-price">{format(model.last.price)}</strong><small>{date(model.last.ms)} close</small></div>
-      <div><span>Approx. forward EPS anchor</span><strong>${number(anchor.eps, 2)}</strong><small>Index EPS · {date(anchor.ms)}</small></div>
-      <div><span>Approx. forward P/E</span><strong>{number(model.last.price * 10 / currentEps, 2)}<em>×</em></strong><small>At the latest saved close</small></div>
+      <div><span>Approx. SPY-equivalent EPS anchor</span><strong>${number(anchor.eps, 2)}</strong><small>{date(anchor.ms)} reference close</small></div>
+      <div><span>Approx. forward P/E</span><strong>{number(model.last.price / currentEps, 2)}<em>×</em></strong><small>At the latest saved close</small></div>
     </div>
     <div className="vb-controls">
       <label className="vb-growth" htmlFor="band-growth">Annual EPS growth
@@ -154,7 +152,7 @@ function BandChart({ data: { prices, anchor } }: { data: BandData }) {
           setSelectedMs(model.start + fraction * (model.end - model.start));
         }} onPointerLeave={() => setSelectedMs(null)}>
         <title id={`${uid}-title`}>SPY forward P/E valuation bands</title>
-        <desc id={`${uid}-desc`}>Saved SPY closes, with modeled {minPE} to {maxPE} times forward index EPS bands in 2 times steps, divided by 10 for approximate SPY prices. Historical EPS is reconstructed; future EPS uses a {growth}% annual growth scenario. Quarterly projection circles show rounded implied SPY prices in dollars; right-edge labels show P/E multiples. Use the date slider below for exact values.</desc>
+        <desc id={`${uid}-desc`}>Saved SPY closes, with modeled {minPE} to {maxPE} times SPY-equivalent forward EPS bands in 2 times steps. Historical EPS is reconstructed; future EPS uses a {growth}% annual growth scenario. Quarterly projection circles show rounded implied SPY prices in dollars; right-edge labels show P/E multiples. Use the date slider below for exact values.</desc>
         <defs>
           <linearGradient id={`${uid}-fill`} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="var(--vb-price)" stopOpacity="0.16" /><stop offset="100%" stopColor="var(--vb-price)" stopOpacity="0" /></linearGradient>
           <clipPath id={`${uid}-clip`}><rect x={PLOT.left} y={PLOT.top} width={PLOT.right - PLOT.left} height={PLOT.bottom - PLOT.top} /></clipPath>
@@ -180,14 +178,14 @@ function BandChart({ data: { prices, anchor } }: { data: BandData }) {
           </g>}
         </g>
         {PE_MULTIPLES.map(pe => projectionMarkers.map(point => <g key={`${pe}-${point.ms}`} className="vb-projection-marker" data-pe={pe} data-ms={point.ms}>
-          <title>{date(point.ms)} · {pe}× · {format(point.eps * pe * scale)}</title>
-          <circle cx={x(point.ms)} cy={y(point.eps * pe * scale)} r="3" className="vb-projection-point" />
-          <text x={x(point.ms)} y={y(point.eps * pe * scale) - 10} textAnchor="middle" className="vb-point-value">{formatMarker(point.eps * pe * scale)}</text>
+          <title>{date(point.ms)} · {pe}× · {format(point.eps * pe)}</title>
+          <circle cx={x(point.ms)} cy={y(point.eps * pe)} r="3" className="vb-projection-point" />
+          <text x={x(point.ms)} y={y(point.eps * pe) - 10} textAnchor="middle" className="vb-point-value">{formatMarker(point.eps * pe)}</text>
         </g>))}
         {bandLabels.map(({ pe, position }) => <g key={pe} className="vb-end-marker" data-pe={pe} data-ms={model.end}>
-          <title>{date(model.end)} · {pe}× · {format(endEps * pe * scale)}</title>
-          <circle cx={PLOT.right} cy={y(endEps * pe * scale)} r="3" className="vb-projection-point" />
-          <line x1={PLOT.right + 4} y1={y(endEps * pe * scale)} x2={PLOT.right + 12} y2={position} className="vb-label-leader" />
+          <title>{date(model.end)} · {pe}× · {format(endEps * pe)}</title>
+          <circle cx={PLOT.right} cy={y(endEps * pe)} r="3" className="vb-projection-point" />
+          <line x1={PLOT.right + 4} y1={y(endEps * pe)} x2={PLOT.right + 12} y2={position} className="vb-label-leader" />
           <text x={PLOT.right + 16} y={position + 5} className="vb-band-label">{pe}×</text>
         </g>)}
       </svg>
@@ -195,17 +193,17 @@ function BandChart({ data: { prices, anchor } }: { data: BandData }) {
     <div className="vb-inspector" aria-live="off">
       <div><span>{future ? "Projected scenario" : "Saved price / modeled bands"}</span><strong>{date(selected.ms)}</strong></div>
       <div><span>SPY</span><strong>{selected.price === null ? "—" : format(selected.price)}</strong></div>
-      <div><span>Modeled index EPS</span><strong>${number(selectedEps, 2)}</strong></div>
-      <div><span>{bandRange} range</span><strong>{format(selectedEps * minPE * scale)} – {format(selectedEps * maxPE * scale)}</strong></div>
+      <div><span>Modeled SPY-equivalent EPS</span><strong>${number(selectedEps, 2)}</strong></div>
+      <div><span>{bandRange} range</span><strong>{format(selectedEps * minPE)} – {format(selectedEps * maxPE)}</strong></div>
     </div>
     <label className="vb-scrubber" htmlFor="band-inspect">Inspect date
       <input id="band-inspect" type="range" min={model.start} max={model.end} step={86400000} value={inspectMs}
-        aria-valuetext={`${date(selected.ms)}. ${future ? "Projected scenario" : `SPY ${format(selected.price!)}`}. Modeled index EPS ${number(selectedEps, 2)}. ${minPE} to ${maxPE} times range ${format(selectedEps * minPE * scale)} to ${format(selectedEps * maxPE * scale)}.`}
+        aria-valuetext={`${date(selected.ms)}. ${future ? "Projected scenario" : `SPY ${format(selected.price!)}`}. Modeled SPY-equivalent EPS ${number(selectedEps, 2)}. ${minPE} to ${maxPE} times range ${format(selectedEps * minPE)} to ${format(selectedEps * maxPE)}.`}
         onChange={event => setSelectedMs(Number(event.target.value))} />
     </label>
     <footer className="vb-footer">
-      <p><strong>How to read this:</strong> Each band = modeled 12-month forward index EPS × the labeled P/E multiple, divided by 10 for approximate SPY prices. Historical bands are reconstructed from the saved EPS anchor using your growth assumption; they are not historical analyst estimates. Future bands are scenarios, not analyst forecasts or price targets.</p>
-      <p>Price data: saved SPY closes. EPS anchor: {anchor.sourceUrl ? <a href={anchor.sourceUrl} target="_blank" rel="noreferrer">{anchor.source}</a> : anchor.source}, {date(anchor.ms)}. The anchor is approximate: report reference index close ÷ rounded reported forward P/E.</p>
+      <p><strong>How to read this:</strong> Each band = modeled 12-month SPY-equivalent forward EPS × the labeled P/E multiple. Historical bands are reconstructed from the saved EPS anchor using your growth assumption; they are not historical analyst estimates. Future bands are scenarios, not analyst forecasts or price targets.</p>
+      <p>Price data: saved SPY closes. EPS anchor: {anchor.sourceUrl ? <a href={anchor.sourceUrl} target="_blank" rel="noreferrer">{anchor.source}</a> : anchor.source}, {date(Date.parse(anchor.asOf + "T00:00:00Z"))} report. The estimate uses the same-session SPY close ÷ the reported S&P 500 forward P/E. It is not earnings reported by the ETF.</p>
     </footer>
   </>;
 }

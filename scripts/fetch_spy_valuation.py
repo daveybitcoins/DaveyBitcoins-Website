@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Refresh the SPY dashboard's forward-earnings anchor from FactSet."""
 
+import csv
 import io
 import json
 import re
@@ -118,11 +119,63 @@ def build_record(report_date, source_url, reported_pe, current_growth, next_grow
     }
 
 
+def match_reference_session(rows, report_date, spx_close):
+    """Find one matching completed S&P 500 close, not an assumed weekday."""
+    start = report_date - timedelta(days=10)
+    dates = []
+    for row in rows:
+        session = date.fromisoformat(row["observation_date"])
+        if start <= session <= report_date and row["SP500"] == f"{spx_close:.2f}":
+            dates.append(session)
+    if len(dates) != 1:
+        raise RuntimeError("FactSet reference close did not match a unique FRED SP500 session")
+    return dates[0]
+
+
+def normalize_to_spy(record, spy_rows, session):
+    close = next((float(row["price"]) for row in spy_rows if row["date"] == session.isoformat()), None)
+    if close is None or not 0.08 < close / record["reference_spx_close"] < 0.12:
+        raise RuntimeError("Missing or invalid SPY close on the FactSet reference session")
+    record.update(
+        reference_close_date=session.isoformat(),
+        reference_close_basis="FactSet SPX session identified in the report or matched to FRED SP500; SPY uses the saved close without dividend adjustment",
+        reference_spy_close=round(close, 2),
+        forward_12m_eps_spy=round(round(close, 2) / record["reported_forward_pe"], 6),
+        forward_eps_spy_basis="Approximate SPY-equivalent earnings: matched SPY close divided by FactSet's rounded S&P 500 forward P/E",
+    )
+    return record
+
+
+def explicit_reference_session(pdf_bytes, report_date, spx_close):
+    text = " ".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf_bytes)).pages)
+    pattern = (r"On\s+([A-Z][a-z]+\s+\d{1,2}),\s+the\s+bottom-up\s+target\s+price"
+               r"\s+for\s+the\s+S&P\s+500\s+(?:was|is)\s+[\d,.]+,?\s+which\s+"
+               r"(?:was|is)\s+[-\d.]+%\s+(?:above|below)\s+the\s+closing\s+price"
+               r"\s+of\s+([\d,]+\.\d{2})")
+    for match in re.finditer(pattern, text):
+        if float(match[2].replace(",", "")) == spx_close:
+            for year in (report_date.year, report_date.year - 1):
+                session = datetime.strptime(f"{match[1]} {year}", "%B %d %Y").date()
+                if 0 <= (report_date - session).days <= 10:
+                    return session
+    return None
+
+
 def main():
     report_date, source_url, pdf_bytes = download_latest_report()
     reported_pe, current_growth, next_growth = extract_factset_metrics(pdf_bytes, report_date.year)
-    close_date, spx_close = None, extract_reference_close(pdf_bytes)
-    record = build_record(report_date, source_url, reported_pe, current_growth, next_growth, close_date, spx_close)
+    spx_close = extract_reference_close(pdf_bytes)
+    session = explicit_reference_session(pdf_bytes, report_date, spx_close)
+    if session is None:
+        fred_url = ("https://fred.stlouisfed.org/graph/fredgraph.csv?id=SP500"
+                    f"&cosd={report_date - timedelta(days=10)}&coed={report_date}")
+        request = urllib.request.Request(fred_url, headers={"User-Agent": "DaveyBitcoins valuation updater/1.0"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            session = match_reference_session(csv.DictReader(response.read().decode("utf-8-sig").splitlines()),
+                                              report_date, spx_close)
+    record = build_record(report_date, source_url, reported_pe, current_growth, next_growth, session, spx_close)
+    with (ROOT_DIR / "data_spy.csv").open(newline="", encoding="utf-8-sig") as source:
+        normalize_to_spy(record, csv.DictReader(source), session)
 
     if OUTPUT_PATH.exists() and json.loads(OUTPUT_PATH.read_text()) == record:
         print(f"SPY valuation already current through {record['as_of']}")
