@@ -40,9 +40,10 @@ export function parseBandPrices(csv: string): PricePoint[] {
 export function parseValuationAnchor(value: unknown): ValuationAnchor {
   if (!value || typeof value !== "object") throw new Error("Forward EPS is unavailable.");
   const data = value as Record<string, unknown>;
-  const ms = dateMs(data.as_of);
-  const eps = data.forward_12m_eps;
-  if (!Number.isFinite(ms) || typeof eps !== "number" || !Number.isFinite(eps) || eps <= 0) {
+  const reportMs = dateMs(data.as_of);
+  const ms = dateMs(data.reference_close_date);
+  const eps = data.forward_12m_eps_spy;
+  if (!Number.isFinite(reportMs) || !Number.isFinite(ms) || ms > reportMs || reportMs - ms > 10 * 86400000 || typeof eps !== "number" || !Number.isFinite(eps) || eps <= 0) {
     throw new Error("Forward EPS is unavailable.");
   }
   let sourceUrl = null;
@@ -69,7 +70,7 @@ export function modeledEPS(anchor: ValuationAnchor, ms: number, growthPct: numbe
 export function buildBandModel(prices: PricePoint[], anchor: ValuationAnchor, growthPct: number, horizon: number) {
   if (![1, 2, 3].includes(horizon)) throw new Error("Choose a one-, two-, or three-year projection.");
   const last = prices.at(-1);
-  if (!last || anchor.ms > last.ms) throw new Error("Price history must reach the EPS report date.");
+  if (!last || anchor.ms > last.ms) throw new Error("Price history must reach the EPS reference close.");
   const start = Math.max(prices[0].ms, Date.UTC(new Date(last.ms).getUTCFullYear() - 1, 0, 1));
   const endDate = new Date(last.ms);
   endDate.setUTCFullYear(endDate.getUTCFullYear() + horizon);

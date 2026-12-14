@@ -8,16 +8,16 @@ const compiled = ts.transpileModule(fs.readFileSync('next-site/src/lib/valuation
 }).outputText;
 new Function('exports', compiled)(moduleExports);
 const { parseBandPrices, parseValuationAnchor, modeledEPS, buildBandModel, PE_MULTIPLES, YEAR_MS } = moduleExports;
-const anchor = parseValuationAnchor({ as_of: '2026-01-01', forward_12m_eps: 400 });
+const anchor = parseValuationAnchor({ as_of: '2026-01-02', reference_close_date: '2026-01-01', forward_12m_eps_spy: 40 });
 const prices = parseBandPrices('date,price\n2025-01-01,500\n2026-01-01,600\n2026-02-01,650');
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} != ${expected}`);
 
 test('EPS is anchored to the report date and compounds in either direction', () => {
-  close(modeledEPS(anchor, anchor.ms, 8), 400);
-  close(modeledEPS(anchor, anchor.ms + YEAR_MS, 8), 432);
-  close(modeledEPS(anchor, anchor.ms - YEAR_MS, 8), 400 / 1.08);
-  close(modeledEPS(anchor, anchor.ms + YEAR_MS * 2, -20), 256);
-  close(modeledEPS(anchor, anchor.ms - YEAR_MS * 3, 0), 400);
+  close(modeledEPS(anchor, anchor.ms, 8), 40);
+  close(modeledEPS(anchor, anchor.ms + YEAR_MS, 8), 43.2);
+  close(modeledEPS(anchor, anchor.ms - YEAR_MS, 8), 40 / 1.08);
+  close(modeledEPS(anchor, anchor.ms + YEAR_MS * 2, -20), 25.6);
+  close(modeledEPS(anchor, anchor.ms - YEAR_MS * 3, 0), 40);
   for (const growth of [NaN, Infinity, -100, -20.1, 30.1]) assert.throws(() => modeledEPS(anchor, anchor.ms, growth));
 });
 
@@ -30,14 +30,14 @@ test('historical and projected bands connect at the latest saved price without i
   assert.ok(model.projected.every(point => point.ms >= prices.at(-1).ms));
   assert.ok(model.samples.every(point => Number.isFinite(point.eps) && point.eps > 0));
   const flat = buildBandModel(prices, anchor, 0, 3);
-  for (const point of flat.samples) { close(point.eps * PE_MULTIPLES[0], 4800); close(point.eps * PE_MULTIPLES.at(-1) / 10, 880); }
+  for (const point of flat.samples) { close(point.eps * PE_MULTIPLES[0], 480); close(point.eps * PE_MULTIPLES.at(-1), 880); }
 });
 
 test('input validation rejects unusable anchors, unsafe links, stale price histories and unsupported horizons', () => {
-  for (const value of [null, {}, { as_of: '2026-02-30', forward_12m_eps: 400 }, { as_of: '2026-01-01', forward_12m_eps: 0 }, { as_of: '2026-01-01', forward_12m_eps: '400' }]) {
+  for (const value of [null, {}, { as_of: '2026-02-30', forward_12m_eps: 400 }, { as_of: '2026-01-02', reference_close_date: '2026-01-01', forward_12m_eps_spy: 0 }, { as_of: '2026-01-02', reference_close_date: '2026-01-01', forward_12m_eps_spy: '400' }]) {
     assert.throws(() => parseValuationAnchor(value));
   }
-  assert.equal(parseValuationAnchor({ as_of: '2026-01-01', forward_12m_eps: 400, source_url: 'javascript:alert(1)' }).sourceUrl, null);
+  assert.equal(parseValuationAnchor({ as_of: '2026-01-02', reference_close_date: '2026-01-01', forward_12m_eps_spy: 40, source_url: 'javascript:alert(1)' }).sourceUrl, null);
   assert.throws(() => buildBandModel(prices, { ...anchor, ms: Date.UTC(2026, 3, 1) }, 8, 2));
   assert.throws(() => buildBandModel(prices, anchor, 8, 100));
   assert.throws(() => parseBandPrices('<html>Not found</html>'));
@@ -61,10 +61,10 @@ test('saved production data supports every exposed scenario without invalid geom
 
 test('the displayed multiple range includes lower historical valuations at default growth', () => {
   const fixturePrices = parseBandPrices('date,price\n2025-01-01,600\n2025-04-08,496.48\n2026-08-13,777.88\n2026-11-20,689.81');
-  const fixtureAnchor = parseValuationAnchor({ as_of: '2026-11-13', forward_12m_eps: 414.89 });
+  const fixtureAnchor = parseValuationAnchor({ as_of: '2026-11-13', reference_close_date: '2026-11-12', forward_12m_eps_spy: 41.489 });
   const model = buildBandModel(fixturePrices, fixtureAnchor, 8, 2);
   for (const point of model.history) {
-    const pe = point.price * 10 / modeledEPS(fixtureAnchor, point.ms, 8);
+    const pe = point.price / modeledEPS(fixtureAnchor, point.ms, 8);
     assert.ok(pe > PE_MULTIPLES[0] && pe < PE_MULTIPLES.at(-1), `${point.date}: ${pe} is outside the displayed range`);
   }
   assert.equal(PE_MULTIPLES[0], 12);

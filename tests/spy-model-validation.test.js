@@ -189,7 +189,7 @@ function valuationHarness(path, fetch = async () => { throw new Error('offline')
     '\nlet liveRiskContext; function setContext(context) { liveRiskContext = context; } function riskForCurrentPrice() { return 0.5; }', live);
   return { live, elements };
 }
-const decemberAnchor = { as_of: '2026-12-04', forward_12m_eps: 423.20 };
+const decemberAnchor = { as_of: '2026-12-04', forward_12m_eps_spy: 42.32 };
 const decemberNow = Date.parse('2026-12-06T12:00:00Z');
 for (const path of ['spy-risk-metric.html', 'spy-risk-engine.js']) {
   test(path + ': dated current EPS and stale/invalid input suppression', () => {
@@ -197,13 +197,13 @@ for (const path of ['spy-risk-metric.html', 'spy-risk-engine.js']) {
     live.renderForwardPE(740, decemberAnchor, decemberNow);
     const el = elements.get('vFwdPE');
     assert.equal(el.dataset.valuationStatus, 'fresh');
-    assert.match(el.textContent, /17\.5×.*\$423\.20 EPS as of 2026-12-04/);
-    live.renderForwardPE(740, { as_of: '2026-09-04', forward_12m_eps: 397.32 }, decemberNow);
+    assert.match(el.textContent, /17\.5×.*\$42\.32 SPY-equivalent EPS as of 2026-12-04/);
+    live.renderForwardPE(740, { as_of: '2026-09-04', forward_12m_eps_spy: 39.732 }, decemberNow);
     assert.equal(el.dataset.valuationStatus, 'stale');
     assert.match(el.textContent, /unavailable.*stale EPS as of 2026-09-04/);
     assert.doesNotMatch(el.textContent, /[\d.]×|NaN|Infinity/);
-    for (const value of [null, 0, -1, '', '423.20', undefined, NaN, Infinity, true]) {
-      live.renderForwardPE(740, { ...decemberAnchor, forward_12m_eps: value }, decemberNow);
+    for (const value of [null, 0, -1, '', '42.32', undefined, NaN, Infinity, true]) {
+      live.renderForwardPE(740, { ...decemberAnchor, forward_12m_eps_spy: value }, decemberNow);
       assert.equal(el.dataset.valuationStatus, 'invalid');
       assert.doesNotMatch(el.textContent, /[\d.]×|NaN|Infinity/);
     }
@@ -237,7 +237,7 @@ for (const path of ['spy-risk-metric.html', 'spy-risk-engine.js']) {
       assert.ok(options.signal instanceof AbortSignal);
       return { ok: true, json: async () => decemberAnchor };
     });
-    assert.equal((await live.loadValuation('/valuation.json')).forward_12m_eps, 423.20);
+    assert.equal((await live.loadValuation('/valuation.json')).forward_12m_eps_spy, 42.32);
   });
   test(path + ': pending/failed EPS does not block quote updates; late EPS uses latest price', async () => {
     const { live, elements } = valuationHarness(path);

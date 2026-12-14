@@ -452,8 +452,8 @@ const checks = [
           })));
           if (markers.length < 12) throw new Error('Missing labeled projection circles');
           for (const marker of markers) {
-            const eps = spyValuation.forward_12m_eps * Math.pow(1 + growth / 100, (marker.ms - Date.parse(spyValuation.as_of + 'T00:00:00Z')) / (365.2425 * 86400000));
-            const expected = marker.isEndpoint ? `${marker.pe}×` : '$' + (eps * marker.pe / 10).toLocaleString('en-US', { maximumFractionDigits: 0 });
+            const eps = spyValuation.forward_12m_eps_spy * Math.pow(1 + growth / 100, (marker.ms - Date.parse(spyValuation.reference_close_date + 'T00:00:00Z')) / (365.2425 * 86400000));
+            const expected = marker.isEndpoint ? `${marker.pe}×` : '$' + (eps * marker.pe).toLocaleString('en-US', { maximumFractionDigits: 0 });
             if (marker.circles !== 1 || marker.text !== expected) throw new Error(`Incorrect circle label: ${marker.text}; expected ${expected}`);
           }
         };
@@ -509,7 +509,7 @@ const checks = [
       } else {
         const currentForwardPE = Number(forwardPE.match(/forward 12M P\/E: ([0-9.]+)×/i)?.[1]);
         const displayedSpyPrice = Number((await page.locator('#vPrice').innerText()).replace(/[$,]/g, ''));
-        const expectedForwardPE = displayedSpyPrice * 10 / spyValuation.forward_12m_eps;
+        const expectedForwardPE = displayedSpyPrice / spyValuation.forward_12m_eps_spy;
         if (!Number.isFinite(currentForwardPE) || Math.abs(currentForwardPE - expectedForwardPE) > 0.06) {
           throw new Error('unexpected current forward P/E ' + currentForwardPE);
         }

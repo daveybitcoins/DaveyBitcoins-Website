@@ -46,6 +46,19 @@ class SpyValuationTests(unittest.TestCase):
         self.assertIsNone(record['reference_close_date'])
         self.assertIn('Approximate',record['forward_eps_basis'])
         self.assertIn('Illustrative',record['calendar_eps_basis'])
+    def test_spy_eps_uses_same_session_not_tenth_of_spx(self):
+        report, session = date(2026, 12, 11), date(2026, 12, 10)
+        rows = [{"observation_date": "2026-12-10", "SP500": "7046.57"}]
+        self.assertEqual(valuation.match_reference_session(rows, report, 7046.57), session)
+        with self.assertRaisesRegex(RuntimeError, "unique"):
+            valuation.match_reference_session(rows * 2, report, 7046.57)
+        data = valuation.build_record(report, "report", 16.6, 34.4, 16.3, session, 7046.57)
+        spy = [{"date": "2026-12-11", "price": "705.29"}, {"date": "2026-12-10", "price": "703.500000"}]
+        with self.assertRaisesRegex(RuntimeError, "Missing"):
+            valuation.normalize_to_spy(data, spy[:1], session)
+        self.assertEqual(valuation.normalize_to_spy(data, spy, session)["forward_12m_eps_spy"], 42.379518)
+        self.assertEqual(data["forward_12m_eps"], 424.49)
+
     def test_new_year_requires_reviewed_anchor(self):
         with self.assertRaises(RuntimeError):
             valuation.build_record(date(2027,1,8),'report',19.5,10,10,None,7747.71)
