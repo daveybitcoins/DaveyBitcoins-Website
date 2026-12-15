@@ -388,10 +388,39 @@ const checks = [
           await zoomControls.getAttribute('data-price-zoom') !== 'reset') {
         throw new Error('Expected only the Reset zoom button');
       }
+      const levels = await page.locator('#priceCanvas').getAttribute('data-projected-risk-boundaries');
+      if (levels !== '0.005,0.01,0.05,0.1,0.25,0.5,0.75,0.9') {
+        throw new Error('Missing BTC price bands: ' + levels);
+      }
+      const lowerBands = await page.locator('#lowerRiskBands strong').allTextContents();
+      if (lowerBands.length !== 3 || lowerBands.some(p => !p.startsWith('$'))) {
+        throw new Error('Missing lower risk prices: ' + lowerBands);
+      }
       const fullStart = await page.locator('#priceCanvas').getAttribute('data-visible-start');
       const priceCanvas = page.locator('#priceCanvas');
       await priceCanvas.scrollIntoViewIfNeeded();
       const bounds = await priceCanvas.boundingBox();
+      // Test the chart at the history/projection join, then inside the projection.
+      const latest = await priceCanvas.getAttribute('data-visible-end');
+      const latestRatio = (Date.parse(latest) - Date.parse(fullStart)) /
+        (Date.parse(projectionEnd) - Date.parse(fullStart));
+      for (const ratio of [latestRatio, 0.8]) {
+        await page.mouse.move(bounds.x + bounds.width * (80 + 1240 * ratio) / 1380, bounds.y + bounds.height * 0.4);
+        const tip = page.locator('#priceTip');
+        const labels = await tip.locator('.tt-band-row span:first-child').allTextContents();
+        if (labels.slice(-3).join(',') !== 'Risk 0.05,Risk 0.01,Risk 0.005') {
+          throw new Error('Wrong BTC tooltip levels: ' + labels);
+        }
+        if (ratio === latestRatio) {
+          const prices = await tip.locator('.tt-band-row span:last-child').allTextContents();
+          if (await tip.locator('.tt-date').innerText() !== latest ||
+              prices.slice(-3).join('|') !== lowerBands.join('|')) {
+            throw new Error('Latest BTC tooltip disagrees with the lower band key');
+          }
+        } else if (labels.length !== 8 || !(await tip.innerText()).includes('Fair value')) {
+          throw new Error('Future BTC tooltip must use projected bands');
+        }
+      }
       await page.mouse.move(bounds.x + bounds.width * 0.2, bounds.y + bounds.height * 0.4);
       await page.mouse.down();
       await page.mouse.move(bounds.x + bounds.width * 0.4, bounds.y + bounds.height * 0.6, { steps: 5 });

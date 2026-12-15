@@ -46,14 +46,13 @@ function loadProductionModel() {
     'priceAtRiskForDate',
     'priceAtRiskForPoint',
     'projectedRiskPriceAtDate',
-    'smoothHistoricalRiskBandPriceAtDate',
     'riskZoneForScore',
     'median',
     'buildRiskBacktest',
   ].map(name => extractFunction(source, name));
 
   return new Function(
-    `${constants[0]}\n${zones[0]}\n${functions.join('\n')}\nreturn { buildDataset, buildDampedFairValuePath, dampedFairValueAt, priceAtRiskForDate, priceAtRiskForPoint, projectedRiskPriceAtDate, smoothHistoricalRiskBandPriceAtDate, structuralRiskForResidual, combinedRiskForResidual, dateMs, buildRiskBacktest };`,
+    `${constants[0]}\n${zones[0]}\n${functions.join('\n')}\nreturn { buildDataset, buildDampedFairValuePath, dampedFairValueAt, priceAtRiskForDate, priceAtRiskForPoint, projectedRiskPriceAtDate, structuralRiskForResidual, combinedRiskForResidual, dateMs, buildRiskBacktest };`,
   )();
 }
 
@@ -214,7 +213,6 @@ test('projected risk bands remain ordered around their independent 0.50-risk pat
     priceAtRiskForDate,
     priceAtRiskForPoint,
     projectedRiskPriceAtDate,
-    smoothHistoricalRiskBandPriceAtDate,
     dateMs,
   } = loadProductionModel();
   const { pts, slope, intercept } = buildDataset(fixtureData());
@@ -234,7 +232,8 @@ test('projected risk bands remain ordered around their independent 0.50-risk pat
     PROJECTION_END,
     { marketCap: 23e12 },
   );
-  const prices = [0.20, 0.50, 0.80].map(risk =>
+  const levels = [0.005, 0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90];
+  const prices = levels.map(risk =>
     projectedRiskPriceAtDate(
       PROJECTION_END,
       path,
@@ -246,33 +245,11 @@ test('projected risk bands remain ordered around their independent 0.50-risk pat
     ),
   );
 
-  assert.ok(prices[0] < prices[1]);
-  assert.ok(prices[1] < prices[2]);
-  approximately(prices[1], dampedFairValueAt(path, PROJECTION_END), 1e-9);
-  for (const risk of [0.20, 0.50, 0.80]) {
+  assert.ok(prices.every((price, i) => price > (prices[i-1] || 0)));
+  approximately(prices[levels.indexOf(0.50)], dampedFairValueAt(path, PROJECTION_END), 1e-9);
+  for (const risk of levels) {
     approximately(
       priceAtRiskForPoint(last, risk),
-      priceAtRiskForDate(
-        dateMs(last.date),
-        slope,
-        intercept,
-        last.rollMean,
-        last.rollStd,
-        risk,
-      ),
-      1e-9,
-    );
-    approximately(
-      smoothHistoricalRiskBandPriceAtDate(
-        dateMs(last.date),
-        dateMs(last.date),
-        currentHalfRiskPrice,
-        slope,
-        intercept,
-        last.rollMean,
-        last.rollStd,
-        risk,
-      ),
       priceAtRiskForDate(
         dateMs(last.date),
         slope,
@@ -307,7 +284,7 @@ test('projected risk bands remain ordered around their independent 0.50-risk pat
   const source = readFileSync(ENGINE_PATH, 'utf8');
   assert.match(source, /projectedRiskBoundaries/);
   assert.match(source, /Fair value: \$/);
-  assert.match(source, /Risk '\+point\.risk\.toFixed\(2\)/);
+  assert.match(source, /riskLevelLabel\(risk\)/);
   assert.match(source, /if\(riskLabel\) riskLabel\.textContent=''/);
   const pageSource = readFileSync(
     resolve(ROOT, 'next-site/src/app/risk-metric/page.tsx'),
@@ -324,11 +301,12 @@ test('projected risk bands remain ordered around their independent 0.50-risk pat
   assert.doesNotMatch(source, /HISTORICAL_RISK_BAND_DAYS/);
   assert.doesNotMatch(source, /historicalBandStartIndex/);
   assert.doesNotMatch(source, /yOf\(priceAtRiskForPoint\(pts\[i\],risk\)\)/);
-  assert.match(source, /smoothHistoricalRiskBandPriceAtDate/);
+  assert.doesNotMatch(source, /smoothHistoricalRiskBandPriceAtDate/);
+  assert.match(source, /bandRows\(risk => priceAtRiskForPoint\(p, risk\)\)/);
   assert.doesNotMatch(source, /ctx\.strokeStyle=tc\.regressionLine/);
-  assert.match(source, /const PROJECTED_RISK_BOUNDARIES = RISK_ZONES\.slice/);
+  assert.match(source, /const ZONE_BOUNDARIES = RISK_ZONES\.slice/);
   assert.match(source, /const DISPLAY_RISK_BOUNDARIES = \[\.\.\.PROJECTED_RISK_BOUNDARIES\]\.reverse/);
-  assert.match(source, /boundaryValues=DISPLAY_RISK_BOUNDARIES\.map/);
+
   assert.match(source, /Actual risk/);
   assert.match(source, /name: 'Generational', min: 0\.00, max: 0\.10/);
   assert.match(source, /name: 'Euphoria', min: 0\.90, max: 1\.00/);
@@ -345,7 +323,7 @@ test('risk-price inversion reproduces the production combined score', () => {
   const { pts } = buildDataset(fixtureData());
   const point = pts.at(-1);
 
-  for (const risk of [0.01, 0.20, 0.50, 0.80, 0.99]) {
+  for (const risk of [0.005, 0.01, 0.05, 0.20, 0.50, 0.80, 0.99]) {
     const price = priceAtRiskForPoint(point, risk);
     const residual = Math.log10(price) - point.regLogPrice;
     approximately(
@@ -359,19 +337,21 @@ test('risk-price inversion reproduces the production combined score', () => {
 
 test('price-chart fills cover every risk zone with matching boundaries and colors', () => {
   const source = readFileSync(ENGINE_PATH, 'utf8');
-  const zones = source.match(/const RISK_ZONES = \[[^]*?\n\];/)[0];
+  const zones = source.match(/const RISK_ZONES = \[[^]*?const DISPLAY_RISK_BOUNDARIES = [^;]+;/)[0];
   const fills = source.match(/const projectedZones=RISK_ZONES\.map[^]*?\}\)\);/)[0];
   const actual = new Function(`${zones}
 const riskColor = risk => risk;
 ${fills}
-return projectedZones;`)();
+return projectedZones.map(({lower, upper, color}) => [
+  PROJECTED_RISK_BOUNDARIES[lower], PROJECTED_RISK_BOUNDARIES[upper], color
+]);`)();
   assert.deepEqual(actual, [
-    { lower: null, upper: 0, color: 0.05 },
-    { lower: 0, upper: 1, color: 0.20 },
-    { lower: 1, upper: 2, color: 0.40 },
-    { lower: 2, upper: 3, color: 0.60 },
-    { lower: 3, upper: 4, color: 0.80 },
-    { lower: 4, upper: null, color: 0.95 },
+    [undefined, 0.10, 0.05],
+    [0.10, 0.25, 0.20],
+    [0.25, 0.50, 0.40],
+    [0.50, 0.75, 0.60],
+    [0.75, 0.90, 0.80],
+    [0.90, undefined, 0.95],
   ]);
 });
 
@@ -419,4 +399,39 @@ test('latest historical low uses the daily close and its model risk', () => {
   assert.match(source, /const pts = dailyClosePoints;/);
   assert.ok(!source.includes('observedIntradayLow'));
   assert.ok(!source.includes('Live quote · provisional'));
+});
+
+test('band prices use the historical calibration and respect the momentum warm-up', () => {
+  const { buildDataset, priceAtRiskForPoint } = loadProductionModel();
+  const source = readFileSync(ENGINE_PATH, 'utf8');
+  const ready = new Function('const MIN_REGRESSION_OBSERVATIONS = 30; ' +
+    extractFunction(source, 'hasMomentumHistory') + '; return hasMomentumHistory;')();
+  assert.equal(ready(150), false);
+  assert.equal(ready(151), true);
+  const raw = fixtureData();
+  const date = '2022-11-21';
+  const asOf = buildDataset(raw.filter(([d]) => d <= date)).pts.at(-1);
+  const point = pointForDate(buildDataset(raw).pts, date);
+  for (const risk of [0.005, 0.01, 0.05, 0.10, 0.90]) {
+    approximately(priceAtRiskForPoint(point, risk), priceAtRiskForPoint(asOf, risk));
+  }
+  approximately(priceAtRiskForPoint(point, 0.10), 20958.90, 0.01);
+  const label = new Function(extractFunction(source, 'riskLevelLabel') + ';return riskLevelLabel;')();
+  assert.deepEqual([0.005, 0.01, 0.05, 0.1].map(label), ['0.005', '0.01', '0.05', '0.10']);
+});
+
+test('price and oscillator draw every observation through the end of a full or zoomed range', () => {
+  const source = readFileSync(ENGINE_PATH, 'utf8');
+  const pts = Array.from({ length: 5982 }, (_, i) => ({ price: i + 1, riskCombo: (i % 3) / 3 }));
+  const draw = new Function('pts', 'riskZoneForScore', 'riskColor',
+    extractFunction(source, 'drawHistory') + '; return drawHistory;')(pts, r => ({ color: String(r) }), String);
+  for (const [start, end] of [[0, 5981], [5, 5301], [5951, 5981]]) {
+    for (const key of ['price', 'riskCombo']) {
+      const points = [];
+      const ctx = { save() {}, restore() {}, stroke() {}, beginPath() {}, moveTo() {}, lineTo(x, y) { points.push([x, y]); } };
+      draw(ctx, start, end, i => i, value => value, key, 1, 1);
+      assert.equal(points.length, end - start);
+      assert.deepEqual(points.at(-1), [end, pts[end][key]]);
+    }
+  }
 });

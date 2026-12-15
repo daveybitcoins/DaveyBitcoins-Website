@@ -856,6 +856,32 @@
   font-size: 0.5rem;
   font-weight: 700;
 }
+
+.btc-page .lower-risk-bands {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1.25rem;
+  margin-top: 0.8rem;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+.btc-page .lower-risk-bands span { white-space: nowrap; }
+.btc-page .lower-risk-bands strong { margin-left: 0.45rem; }
+.btc-page .lower-risk-bands span::before {
+  content: "";
+  display: inline-block;
+  width: 1.4rem;
+  margin-right: 0.45rem;
+  border-top: 2px dotted var(--risk-generational);
+  vertical-align: middle;
+}
+@media (max-width: 600px) {
+  .btc-page .lower-risk-bands { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.45rem; }
+  .btc-page .lower-risk-bands div { grid-column: 1 / -1; }
+  .btc-page .lower-risk-bands strong { display: block; margin-left: 0; }
+  .btc-page .lower-risk-bands span::before { width: 0.85rem; }
+}
 .btc-page .legend-seg {
   min-width: 0;
   padding: 0.55rem 0.25rem;

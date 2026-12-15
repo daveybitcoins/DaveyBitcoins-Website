@@ -229,6 +229,7 @@ export default function BitcoinRiskMetricPage() {
     </div>
           <canvas aria-label="Price history colored by risk" role="img" id="priceCanvas" width="1380" height="540" />
           <Tooltip id="priceTip" valueLabel="Risk" />
+          <div className="lower-risk-bands" id="lowerRiskBands" />
           <div className="legend-bar" id="legendBar" />
         </section>
 
@@ -523,8 +524,9 @@ export default function BitcoinRiskMetricPage() {
               <code>log₁₀(price)</code> vs{" "}
               <code>log₁₀(days since Jan 3 2009)</code>. Readings begin after a
               30-observation warm-up, then use an as-of regression at each date
-              using prices available at that date. The displayed historical
-              fair-value curve is a full-history fit and can revise as data grows.
+              using prices available at that date. Historical bands appear after
+              180 prior observations. The dotted lines subdivide the lowest risk
+              zone. All projected bands hold today’s momentum baseline fixed.
             </p>
             <p>
               <span className="hl">Structural Risk:</span> Normalizes the model
@@ -557,7 +559,7 @@ export default function BitcoinRiskMetricPage() {
 
         <p className="spy-footer">Educational tools only · Not financial advice</p>
       </div>
-      <Script src="/btc-risk-engine.js?v=20261209-period-price-lows" strategy="afterInteractive" />
+      <Script src="/btc-risk-engine.js?v=20261215-lower-risk-bands" strategy="afterInteractive" />
     </main>
   );
 }

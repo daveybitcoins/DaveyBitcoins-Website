@@ -176,7 +176,9 @@ const RISK_ZONES = [
   { name: 'Caution', min: 0.75, max: 0.90, colorRisk: 0.80, color: '#d57350' },
   { name: 'Euphoria', min: 0.90, max: 1.00, colorRisk: 0.95, color: '#d65d65' },
 ];
-const PROJECTED_RISK_BOUNDARIES = RISK_ZONES.slice(0, -1).map(zone => zone.max);
+const ZONE_BOUNDARIES = RISK_ZONES.slice(0, -1).map(zone => zone.max);
+const LOWER_RISK_LEVELS = [0.05, 0.01, 0.005];
+const PROJECTED_RISK_BOUNDARIES = [...LOWER_RISK_LEVELS.slice().reverse(), ...ZONE_BOUNDARIES];
 const DISPLAY_RISK_BOUNDARIES = [...PROJECTED_RISK_BOUNDARIES].reverse();
 const FAIR_VALUE_SCENARIOS = {
   conservative: { label: 'Conservative', marketCap: 15e12 },
@@ -726,13 +728,26 @@ function projectedRiskPriceAtDate(targetMs, riskCenterPath, slope, intercept, ro
   return dampedFairValueAt(riskCenterPath, targetMs) * rawRiskPrice / rawHalfRiskPrice;
 }
 
-function smoothHistoricalRiskBandPriceAtDate(targetMs, currentMs, currentHalfRiskPrice, slope, intercept, rollMean, rollStd, risk) {
-  const targetDays = (targetMs - GENESIS) / 864e5;
-  const currentDays = (currentMs - GENESIS) / 864e5;
-  const smoothCenterPrice = currentHalfRiskPrice * Math.pow(targetDays / currentDays, slope);
-  const rawRiskPrice = priceAtRiskForDate(targetMs, slope, intercept, rollMean, rollStd, risk);
-  const rawHalfRiskPrice = priceAtRiskForDate(targetMs, slope, intercept, rollMean, rollStd, 0.50);
-  return smoothCenterPrice * rawRiskPrice / rawHalfRiskPrice;
+function riskLevelLabel(risk) {
+  return risk.toFixed(risk < 0.01 ? 3 : 2);
+}
+
+function bandPriceLabel(price) {
+  const digits = price < 1 ? 4 : price < 100 ? 2 : 0;
+  return '$' + price.toLocaleString('en-US', { maximumFractionDigits: digits });
+}
+
+// Before the rolling window starts, momentum is fixed at 0.5 and the usual
+// price-to-risk inversion is invalid. The first displayed point is row 30.
+function hasMomentumHistory(index) {
+  return index + MIN_REGRESSION_OBSERVATIONS - 1 >= 180;
+}
+
+function bandRows(priceForRisk) {
+  return DISPLAY_RISK_BOUNDARIES.map(risk =>
+    '<span class="tt-band-row"><span style="color:' + riskTextColor(risk) + '">Risk ' +
+    riskLevelLabel(risk) + '</span><span>' + bandPriceLabel(priceForRisk(risk)) + '</span></span>'
+  ).join('');
 }
 
 // ====== MAIN ======
@@ -749,7 +764,6 @@ async function main() {
   refreshDifficultyAdjustment();
 
   const { pts, slope, intercept } = buildDataset(rawData);
-  const SAMPLE = Math.max(1, Math.floor(pts.length / 2000));
   const n = pts.length;
   const last = pts[n-1];
   const isLive = live;
@@ -828,7 +842,7 @@ async function main() {
       const pctMove=((price/last.price-1)*100).toFixed(1);
       const pctStr=pctMove>=0?'+'+pctMove+'%':pctMove+'%';
       const pctColor=pctMove>=0?'#58c56f':'#ef5d4f';
-      const rLabel=r.toFixed(r < 0.01 ? 3 : 2);
+      const rLabel=riskLevelLabel(r);
       cell.innerHTML='<div class="rc-risk" style="color:'+riskTextColor(r)+'">'+rLabel+'</div><div class="rc-price">'+pStr+'</div><div style="font-size:0.62rem;margin-top:3px;color:'+pctColor+';letter-spacing:0.3px">'+pctStr+'</div>';
       tbl.appendChild(cell);
     }
@@ -1084,10 +1098,26 @@ async function main() {
   }
 
 
-  function visibleSample(canvasId) {
-    const { s, e } = getVisibleRange(canvasId);
-    const visible = e - s;
-    return Math.max(1, Math.floor(visible / 1500));
+  function drawHistory(ctx, s, e, xOf, yOf, metric, width, opacity) {
+    // Keep every daily observation, including one-day extremes and the latest
+    // quote. Group consecutive segments of the same color into one stroke.
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = width;
+    let color;
+    for (let i = s + 1; i <= e; i++) {
+      const nextColor = riskZoneForScore(pts[i].riskCombo).color;
+      if (nextColor !== color) {
+        if (color) ctx.stroke();
+        color = nextColor;
+        ctx.strokeStyle = riskColor(pts[i].riskCombo, opacity);
+        ctx.beginPath();
+        ctx.moveTo(xOf(i - 1), yOf(pts[i - 1][metric]));
+      }
+      ctx.lineTo(xOf(i), yOf(pts[i][metric]));
+    }
+    if (color) ctx.stroke();
+    ctx.restore();
   }
 
   // ====== RENDER PRICE CHART ======
@@ -1098,7 +1128,15 @@ async function main() {
     const P={t:24,r:60,b:48,l:80};
     const cw=W-P.l-P.r, ch=H-P.t-P.b;
     const { s, e } = getVisibleRange('priceCanvas');
-    const S = visibleSample('priceCanvas');
+    const lowerBands = document.getElementById('lowerRiskBands');
+    if (lowerBands) {
+      lowerBands.innerHTML = hasMomentumHistory(e)
+        ? '<div>Lower risk bands · ' + pts[e].date + '</div>' + LOWER_RISK_LEVELS.map(risk =>
+            '<span>' + riskLevelLabel(risk) + '<strong>' +
+            bandPriceLabel(priceAtRiskForPoint(pts[e], risk)) + '</strong></span>'
+          ).join('')
+        : '';
+    }
     const rangeLabel = document.getElementById('priceZoomRange');
     if (rangeLabel) rangeLabel.textContent = s === 0 && e === n - 1
       ? 'Full history + projection through 2040'
@@ -1143,7 +1181,7 @@ async function main() {
       }
     }
     const minE=Math.floor(Math.log10(Math.min(...visPrices)));
-    const maxE=Math.ceil(Math.log10(Math.max(...visPrices)));
+    const maxE=Math.max(minE + 1, Math.ceil(Math.log10(Math.max(...visPrices))));
     const yOf=p=>{const lp=Math.log10(p);return P.t+ch-((lp-minE)/(maxE-minE))*ch;};
     cv.dataset.projectionEnd = fullProjectionView ? '2040-12-01' : '';
     cv.dataset.projectionPoints = fullProjectionView ? String(dampedFairValuePath.length) : '0';
@@ -1189,7 +1227,7 @@ async function main() {
         ctx.fillStyle=tc.axisText;ctx.font='10px JetBrains Mono';ctx.fillText(yr,x,H-P.b+18);
       }
     } else {
-      for(let i=s;i<=e;i+=S){
+      for(let i=s;i<=e;i++){
         const yr=+pts[i].date.slice(0,4);
         const mo=+pts[i].date.slice(5,7);
         const showMonth = (e-s) < 1500;
@@ -1211,8 +1249,8 @@ async function main() {
     if(fullProjectionView) {
       const forecastX=xOfTime(lastDateMs);
       const projectedZones=RISK_ZONES.map((zone,index)=>({
-        lower:index===0?null:index-1,
-        upper:index===RISK_ZONES.length-1?null:index,
+        lower:index===0?null:PROJECTED_RISK_BOUNDARIES.indexOf(zone.min),
+        upper:index===RISK_ZONES.length-1?null:PROJECTED_RISK_BOUNDARIES.indexOf(zone.max),
         color:riskColor(zone.colorRisk,0.10)
       }));
       projectedZones.forEach(zone=>{
@@ -1238,7 +1276,9 @@ async function main() {
         ctx.closePath();ctx.fillStyle=zone.color;ctx.fill();
       });
       PROJECTED_RISK_BOUNDARIES.forEach((risk,boundaryIndex)=>{
-        ctx.strokeStyle=riskColor(risk,0.72);ctx.lineWidth=1.2;ctx.setLineDash([4,5]);ctx.beginPath();
+        const lower = LOWER_RISK_LEVELS.includes(risk);
+        ctx.strokeStyle=riskColor(risk,lower ? 0.95 : 0.72);
+        ctx.lineWidth=1.2;ctx.setLineDash(lower ? [2,3] : [4,5]);ctx.beginPath();
         projectedRiskBands.forEach((point,index)=>{
           const x=xOfTime(point.ms),y=yOf(point.prices[boundaryIndex]);
           index===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
@@ -1262,13 +1302,14 @@ async function main() {
       ctx.stroke();ctx.setLineDash([]);
     }
 
-    // Price line
-    for(let i=s+S;i<=e;i+=S){
-      const prev=Math.max(s,i-S);
-      ctx.strokeStyle=riskColor(pts[i].riskCombo);ctx.lineWidth=2.5;
-      ctx.beginPath();ctx.moveTo(xOf(prev),yOf(pts[prev].price));ctx.lineTo(xOf(i),yOf(pts[i].price));ctx.stroke();
-    }
-
+    drawHistory(ctx, s, e, xOf, yOf, 'price', 2.5, 1);
+    ctx.beginPath();
+    ctx.arc(xOf(e), yOf(pts[e].price), 4, 0, 2 * Math.PI);
+    ctx.fillStyle = riskColor(pts[e].riskCombo);
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = tc.canvasBg;
+    ctx.stroke();
   }
 
   // ====== RENDER RISK CHART ======
@@ -1279,7 +1320,6 @@ async function main() {
     const P={t:16,r:76,b:48,l:80};
     const cw=W-P.l-P.r, ch=H-P.t-P.b;
     const { s, e } = getVisibleRange();
-    const S = visibleSample();
 
     ctx.fillStyle=tc.canvasBg; ctx.fillRect(0,0,W,H);
     const xOf=i=>P.l+((i-s)/(e-s))*cw;
@@ -1290,7 +1330,7 @@ async function main() {
       const lo=zone.min,hi=zone.max,c=riskColor(zone.colorRisk,0.10);
       ctx.fillStyle=c;ctx.fillRect(P.l,yOf(hi),cw,yOf(lo)-yOf(hi));
     });
-    PROJECTED_RISK_BOUNDARIES.forEach(v=>{
+    ZONE_BOUNDARIES.forEach(v=>{
       ctx.strokeStyle=tc.zoneDash;ctx.lineWidth=1;ctx.setLineDash([4,4]);
       ctx.beginPath();ctx.moveTo(P.l,yOf(v));ctx.lineTo(W-P.r,yOf(v));ctx.stroke();ctx.setLineDash([]);
     });
@@ -1303,7 +1343,7 @@ async function main() {
 
     // Year grid
     const seenYr=new Set();ctx.textAlign='center';
-    for(let i=s;i<=e;i+=S){
+    for(let i=s;i<=e;i++){
       const yr=+pts[i].date.slice(0,4);
       const mo=+pts[i].date.slice(5,7);
       const showMonth=(e-s)<1500;
@@ -1320,18 +1360,13 @@ async function main() {
 
     // Combo area fill
     ctx.beginPath();ctx.moveTo(xOf(s),yOf(0));
-    for(let i=s;i<=e;i+=S) ctx.lineTo(xOf(i),yOf(pts[i].riskCombo));
+    for(let i=s;i<=e;i++) ctx.lineTo(xOf(i),yOf(pts[i].riskCombo));
     ctx.lineTo(xOf(e),yOf(0));ctx.closePath();
     const grd=ctx.createLinearGradient(0,yOf(1),0,yOf(0));
     grd.addColorStop(0,tc.areaGrad0);grd.addColorStop(0.5,tc.areaGrad5);grd.addColorStop(1,tc.areaGrad1);
     ctx.fillStyle=grd;ctx.fill();
 
-    // Combined (bold colored)
-    for(let i=s+S;i<=e;i+=S){
-      const prev=Math.max(s,i-S);
-      ctx.strokeStyle=riskColor(pts[i].riskCombo,0.90);ctx.lineWidth=1.8;
-      ctx.beginPath();ctx.moveTo(xOf(prev),yOf(pts[prev].riskCombo));ctx.lineTo(xOf(i),yOf(pts[i].riskCombo));ctx.stroke();
-    }
+    drawHistory(ctx, s, e, xOf, yOf, 'riskCombo', 1.8, 0.90);
 
     // Zone labels
     ctx.fillStyle=tc.zoneLabels;ctx.font='9px JetBrains Mono';ctx.textAlign='right';
@@ -1364,13 +1399,20 @@ async function main() {
         const mid=Math.floor((lo+hi)/2);
         if(dateMs(pts[mid].date)<ms) lo=mid+1; else hi=mid;
       }
-      return lo;
+      return ms - dateMs(pts[lo-1].date) < dateMs(pts[lo].date) - ms ? lo - 1 : lo;
+    }
+    function priceDateAtX(canvasX) {
+      const start = dateMs(pts[0].date);
+      const span = FAIR_VALUE_PROJECTION_END_MS - start;
+      const ratio = Math.max(0, Math.min(1, (canvasX - P.l) / cw));
+      // Multiple days share one pixel. Make the endpoint marker selectable.
+      if (Math.abs(ratio - (lastDateMs - start) / span) * cw <= 4) return lastDateMs;
+      if ((1 - ratio) * cw <= 4) return FAIR_VALUE_PROJECTION_END_MS;
+      return start + Math.round(ratio * span / 864e5) * 864e5;
     }
     function indexFromCanvasX(canvasX) {
       if(fullPriceProjectionView()) {
-        const ratio=Math.max(0,Math.min(1,(canvasX-P.l)/cw));
-        const ms=dateMs(pts[0].date)+ratio*(FAIR_VALUE_PROJECTION_END_MS-dateMs(pts[0].date));
-        return historicalIndexForMs(ms);
+        return historicalIndexForMs(priceDateAtX(canvasX));
       }
       const { s, e: end } = getVisibleRange(canvasId);
       return Math.round(s + (canvasX - P.l) / cw * (end - s));
@@ -1387,6 +1429,16 @@ async function main() {
 
     // Tooltip
     const tip = document.getElementById(tipId);
+    function positionTip(event) {
+      const panel = cv.parentElement;
+      const bounds = panel.getBoundingClientRect();
+      tip.style.display = 'block';
+      const x = event.clientX - bounds.left;
+      const y = event.clientY - bounds.top;
+      const left = x + 16 + tip.offsetWidth <= panel.clientWidth ? x + 16 : x - 16 - tip.offsetWidth;
+      tip.style.left = Math.max(0, left) + 'px';
+      tip.style.top = Math.max(0, Math.min(y - 40, panel.clientHeight - tip.offsetHeight)) + 'px';
+    }
     cv.addEventListener('mousemove', e => {
       if (!document.querySelector('[data-risk-dashboard="btc"]')) return;
       const rect = cv.getBoundingClientRect();
@@ -1394,33 +1446,23 @@ async function main() {
       const canvasX = (e.clientX - rect.left) * scaleX;
       const riskLabel = tip.querySelector('.tt-risk-label');
       if(fullPriceProjectionView()) {
-        const ratio=Math.max(0,Math.min(1,(canvasX-P.l)/cw));
-        const hoverMs=dateMs(pts[0].date)+ratio*(FAIR_VALUE_PROJECTION_END_MS-dateMs(pts[0].date));
+        const hoverMs = priceDateAtX(canvasX);
         if(hoverMs>lastDateMs) {
           const value=dampedFairValueAt(dampedFairValuePath,hoverMs);
-          const boundaryValues=DISPLAY_RISK_BOUNDARIES.map(risk=>({
-            risk,
-            price:projectedRiskPriceAtDate(
-              hoverMs,dampedRiskCenterPath,slope,intercept,last.rollMean,last.rollStd,risk
-            )
-          }));
           tip.querySelector('.tt-date').textContent=new Date(hoverMs).toISOString().slice(0,10);
           tip.querySelector('.tt-price').textContent='Fair value: $'+value.toLocaleString(undefined,{maximumFractionDigits:0});
           if(riskLabel) riskLabel.textContent='';
           const riskEl=tip.querySelector('.tt-risk');
           riskEl.classList.add('tt-band-list');
-          riskEl.innerHTML=boundaryValues.map(point=>
-            '<span class="tt-band-row"><span style="color:'+riskTextColor(point.risk)+'">Risk '+point.risk.toFixed(2)+'</span><span>$'+point.price.toLocaleString(undefined,{maximumFractionDigits:0})+'</span></span>'
-          ).join('');
+          riskEl.innerHTML = bandRows(risk => projectedRiskPriceAtDate(
+            hoverMs,dampedRiskCenterPath,slope,intercept,last.rollMean,last.rollStd,risk
+          ));
           riskEl.style.color='';
-          tip.style.display='block';
-          const tipX=e.clientX-rect.left+16, tipY=e.clientY-rect.top-40;
-          tip.style.left=(tipX+tip.offsetWidth>rect.width?tipX-tip.offsetWidth-32:tipX)+'px';
-          tip.style.top=tipY+'px';
+          positionTip(e);
           return;
         }
       }
-      const idx = mouseIdxFromEvent(e);
+      const idx = indexFromCanvasX(canvasX);
       if (idx < 0 || idx >= n) { tip.style.display='none'; return; }
       const p = pts[idx];
       tip.querySelector('.tt-date').textContent = p.date;
@@ -1430,18 +1472,11 @@ async function main() {
       const riskEl = tip.querySelector('.tt-risk');
       if (tipId === 'priceTip') {
         if(riskLabel) riskLabel.textContent='';
-        const pointMs=dateMs(p.date);
-        const boundaryValues=DISPLAY_RISK_BOUNDARIES.map(risk=>({
-          risk,
-          price:smoothHistoricalRiskBandPriceAtDate(
-            pointMs,lastDateMs,currentHalfRiskPrice,slope,intercept,last.rollMean,last.rollStd,risk
-          )
-        }));
         riskEl.classList.add('tt-band-list');
-        riskEl.innerHTML='<span class="tt-band-row"><span>Actual risk</span><span style="color:'+riskTextColor(p.riskCombo)+'">'+p.riskCombo.toFixed(3)+'</span></span>'+
-          boundaryValues.map(point=>
-            '<span class="tt-band-row"><span style="color:'+riskTextColor(point.risk)+'">Risk '+point.risk.toFixed(2)+'</span><span>$'+point.price.toLocaleString(undefined,{maximumFractionDigits:0})+'</span></span>'
-          ).join('');
+        riskEl.innerHTML='<span class="tt-band-row"><span>Actual risk</span><span style="color:'+riskTextColor(p.riskCombo)+'">'+p.riskCombo.toFixed(p.riskCombo < 0.01 ? 4 : 3)+'</span></span>'+
+          (hasMomentumHistory(idx)
+            ? bandRows(risk => priceAtRiskForPoint(p, risk))
+            : '<span>Momentum warm-up</span>');
         riskEl.style.color='';
       } else {
         if(riskLabel) riskLabel.textContent='Risk:';
@@ -1449,11 +1484,7 @@ async function main() {
         riskEl.textContent = 'C:'+p.riskCombo.toFixed(3)+' S:'+p.riskMM.toFixed(3)+' M:'+p.riskZS.toFixed(3);
         riskEl.style.color = riskTextColor(p.riskCombo);
       }
-      tip.style.display = 'block';
-      const tipX = e.clientX - rect.left + 16;
-      const tipY = e.clientY - rect.top - 40;
-      tip.style.left = (tipX + tip.offsetWidth > rect.width ? tipX - tip.offsetWidth - 32 : tipX) + 'px';
-      tip.style.top = tipY + 'px';
+      positionTip(e);
     });
     cv.addEventListener('mouseleave', () => tip.style.display='none');
     installChartReader(cv, pts, mouseIdxFromEvent, 'risk');
