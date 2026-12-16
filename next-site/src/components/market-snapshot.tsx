@@ -3,8 +3,12 @@
 import { useEffect, useState } from "react";
 import { bitcoinSnapshot, spySnapshot } from "@/lib/market-models";
 
-type Reading = { date: string; value: number; price?: number; live?: boolean };
+type Reading = { date: string; value: number; price: number; quoteTime?: number };
 type Snapshot = { btc?: Reading; spy?: Reading };
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const quoteClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+});
 const definitions = [
   { key: "btc", title: "Bitcoin risk", detail: "Structural + momentum", href: "/risk-metric/" },
   { key: "spy", title: "SPY cycle risk", detail: "200-week trend percentile", href: "/spy-risk-metric/" },
@@ -56,21 +60,27 @@ export function MarketSnapshot() {
             if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(timestamp) || timestamp <= 0 || timestamp * 1000 > Date.now() + 60000) return;
             const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
             const last = rows[rows.length - 1];
-            if (date < last[0] || Date.now() - timestamp * 1000 > 3600000) return;
-            if (date === last[0]) last[1] = price;
-            else rows.push([date, price]);
+            if (date <= last[0] || Date.now() - timestamp * 1000 > 3600000) return;
+            rows.push([date, price]);
             const point = bitcoinSnapshot(rows);
-            if (active && Number.isFinite(point.risk)) setSnapshot(s => ({ ...s, btc: { date: point.date, value: point.risk, price: point.price, live: true } }));
+            if (active && Number.isFinite(point.risk)) setSnapshot(s => ({ ...s, btc: { date: point.date, value: point.risk, price: point.price, quoteTime: timestamp * 1000 } }));
           } catch { /* Keep the saved reading. */ }
         }),
-        fetchData("/data_spy.csv").then(r => r.text()).then(async text => {
+        Promise.all([
+          fetchData("/data_spy.csv").then(r => r.text()),
+          fetchData("https://daveybitcoins-api.dave-erazo78.workers.dev/api/quote?symbol=SPY")
+            .then(r => r.json())
+            .catch(() => null),
+        ]).then(([text, quote]) => {
           const rows = parsePrices(text);
-          let quote = null;
-          try {
-            quote = await fetchData("https://daveybitcoins-api.dave-erazo78.workers.dev/api/quote?symbol=SPY").then(r => r.json());
-          } catch { /* Use the saved weekly signal. */ }
-          const point = spySnapshot(rows, quote);
-          if (active && Number.isFinite(point.risk)) setSnapshot(s => ({ ...s, spy: { date: point.date, value: point.risk, price: point.price, live: point.live } }));
+          const timestamp = quote?.t * 1000;
+          const point = spySnapshot(rows, timestamp <= Date.now() + 60000 ? quote : null);
+          if (active && Number.isFinite(point.risk)) {
+            setSnapshot(s => ({ ...s, spy: {
+              date: point.date, value: point.risk, price: point.price,
+              quoteTime: point.live ? timestamp : undefined,
+            } }));
+          }
         }),
       ];
       const results = await Promise.allSettled(tasks);
@@ -102,7 +112,7 @@ export function MarketSnapshot() {
     <section className="market-snapshot" aria-labelledby="snapshot-heading">
       <div className="snapshot-heading">
         <div><p className="eyebrow">The latest market readings</p><h2 id="snapshot-heading">Market snapshot</h2></div>
-        <p>Refreshes every minute<br />SPY signal updates weekly.</p>
+        <p>Checks every minute<br />SPY trend uses completed weeks.</p>
       </div>
       <div className="snapshot-grid" aria-busy={loading}>
         {definitions.map(({ key, title, detail, href }) => {
@@ -114,12 +124,18 @@ export function MarketSnapshot() {
               {reading && <span className="snapshot-zone">{zone(reading.value, key)}</span>}
             </div>
             <span className="snapshot-card__detail">{detail}</span>
-            {reading ? <span className="snapshot-card__date">{reading.live ? "Latest quote · " : "Saved data · "}<time dateTime={reading.date}>{reading.date}</time></span> : <span className="snapshot-card__date">{loading ? "Loading reading…" : "Reading unavailable"}</span>}
+            {reading ? <span className="snapshot-card__date">
+              {usd.format(reading.price)}<br />
+              {reading.quoteTime ? <>Latest quote · <time dateTime={new Date(reading.quoteTime).toISOString()}>
+                {quoteClock.format(reading.quoteTime)} ET
+              </time></> : <>Saved data · <time dateTime={reading.date}>{reading.date}</time><br />
+                No newer quote available</>}
+            </span> : <span className="snapshot-card__date">{loading ? "Loading reading…" : "Reading unavailable"}</span>}
           </a>;
         })}
       </div>
       <p className="snapshot-status" role="status">
-        {loading ? "Checking for updates… " : failed || incomplete ? "Update incomplete; showing the latest available readings. " : `Last checked ${checkedAt}. `}
+        {loading ? "Checking for updates… " : failed || incomplete ? "Update incomplete; showing the latest available readings. " : `Last refresh attempt ${checkedAt}. `}
         <button type="button" disabled={loading} onClick={() => setAttempt(a => a + 1)}>Refresh now</button>
       </p>
     </section>
