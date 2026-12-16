@@ -136,6 +136,11 @@
     // === INIT ===
     async function init() {
         const genesis = loadGenesisWatch();
+        void loadSectorEtfs().then(snapshot => {
+            renderSectorEtfs(snapshot);
+            setupScrollFade(document.getElementById("tab-sector-etfs"));
+            requestAnimationFrame(sizeTableWraps);
+        });
         try {
             const [scannerResp] = await Promise.all([
                 fetch("/data/scanner_data.json?v=" + Date.now()),
@@ -448,7 +453,7 @@
 
     async function computeBtcRisk() {
         try {
-            const { bitcoinSnapshot } = await import('/market-models.js?v=2ff8d3fca1f1d16d');
+            const { bitcoinSnapshot } = await import('/market-models.js?v=4eb3d098aca71869');
             const resp = await fetch('/data.csv?v=' + Date.now());
             if (!resp.ok) throw new Error('BTC history unavailable');
             const raw = (await resp.text()).trim().split('\n').slice(1).map(row => {
@@ -490,7 +495,7 @@
             const response = await fetch(WORKER_URL + '/api/quote?symbol=' + symbol, { signal: AbortSignal.timeout(5000) });
             if (response.ok) quote = await response.json();
         } catch { /* Fall back to the saved weekly signal. */ }
-        const { spySnapshot } = await import('/market-models.js?v=2ff8d3fca1f1d16d');
+        const { spySnapshot } = await import('/market-models.js?v=4eb3d098aca71869');
         const point = spySnapshot(raw, quote);
         return Object.assign({ risk_combo: point.risk }, classifyRisk(point.risk, symbol));
     }
@@ -1064,6 +1069,68 @@
         makeSortable(document.getElementById("scanner-table"), data, "scanner", renderRow, headers);
         setupToolbar("scanner");
     }
+
+
+    async function loadSectorEtfs() {
+        try {
+            const response = await fetch("/data/sector_etfs.json", {
+                cache: "no-cache", signal: AbortSignal.timeout(4000)
+            });
+            if (!response.ok) return null;
+            const data = await response.json();
+            const symbols = new Set("XLC XLY XLP XLE XLF XLV XLI XLB XLRE XLK XLU".split(" "));
+            const date = new Date(data.as_of + "T00:00:00Z");
+            if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== data.as_of ||
+                !Array.isArray(data.rows) || data.rows.length !== symbols.size) return null;
+            const valid = data.rows.every(row => row && symbols.delete(row.symbol) &&
+                typeof row.name === "string" && ["Bullish", "Mixed", "Bearish"].includes(row.trend) &&
+                ["price", "high_52w", "ema8", "ema13", "ema21"].every(k => Number.isFinite(row[k]) && row[k] > 0) &&
+                ["from_high_pct", "chg_1d", "chg_5d", "chg_21d"].every(k => Number.isFinite(row[k])) &&
+                row.from_high_pct <= .001);
+            return valid ? data : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function renderSectorEtfs(snapshot) {
+        const el = document.getElementById("tab-sector-etfs");
+        if (!el) return;
+        if (!snapshot) {
+            el.innerHTML = '<div class="card"><h2>Sector ETFs</h2><p>Sector prices are unavailable right now. Refresh to try again.</p></div>';
+            return;
+        }
+        const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" })
+            .format(new Date(snapshot.as_of + "T00:00:00Z"));
+        const headers = [
+            { label: "Ticker", key: "symbol" }, { label: "Sector", key: "name" },
+            { label: "Close", key: "price" }, { label: "52W high", key: "high_52w" },
+            { label: "% from 52W high", key: "from_high_pct", defaultAsc: false },
+            { label: "1D", key: "chg_1d", defaultAsc: false },
+            { label: "5D", key: "chg_5d", defaultAsc: false },
+            { label: "21D", key: "chg_21d", defaultAsc: false },
+            { label: "Weekly trend", key: "trend" },
+            { label: "8W EMA", key: "ema8" }, { label: "13W EMA", key: "ema13" },
+            { label: "21W EMA", key: "ema21" }
+        ];
+        const money = n => '<td class="num">' + fmtPrice(n) + '</td>';
+        const renderRow = row => '<tr><td><strong>' + escapeHtml(row.symbol) + '</strong></td><td>' +
+            escapeHtml(row.name) + '</td>' + money(row.price) + money(row.high_52w) +
+            pctCell(row.from_high_pct) + pctCell(row.chg_1d) + pctCell(row.chg_5d) + pctCell(row.chg_21d) +
+            '<td>' + escapeHtml(row.trend) + '</td>' + money(row.ema8) + money(row.ema13) + money(row.ema21) + '</tr>';
+        const data = snapshot.rows.slice().sort((a, b) => b.from_high_pct - a.from_high_pct || a.symbol.localeCompare(b.symbol));
+        el.innerHTML = '<div class="card"><h2>Sector ETFs</h2><p><strong>Last verified close: ' + escapeHtml(date) +
+            '.</strong> All 11 S&amp;P 500 sectors, closest to their 52-week highs first. Tap a column to sort.</p>' +
+            '<div class="table-wrap" role="region" aria-label="Sector ETF comparison" tabindex="0"><table id="sector-etf-table">' +
+            '<thead><tr>' + headers.map(h => '<th scope="col"><button type="button" class="multi-select-btn">' + h.label + '</button></th>').join("") +
+            '</tr></thead><tbody>' + data.map(renderRow).join("") + '</tbody></table></div>' +
+            '<details><summary>How these figures are calculated</summary><p>Distance is the regular-session close divided by the highest intraday price of the past 52 weeks, minus one. ' +
+            'Changes are price returns over 1, 5 and 21 sessions, excluding distributions. Weekly EMAs use each week’s last available close, including the current week. ' +
+            'Bullish means close &gt; 8W &gt; 13W &gt; 21W; bearish is the reverse. All other combinations are mixed. ' +
+            'Source: Yahoo Finance regular-session bars. Refreshes independently after the U.S. close; a missing bar leaves the previous dated snapshot intact.</p></details></div>';
+        makeSortable(document.getElementById("sector-etf-table"), data, "sector-etfs", renderRow, headers);
+    }
+
 
     // === GENESIS WATCH ===
     async function loadGenesisWatch() {
