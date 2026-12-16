@@ -28,6 +28,7 @@ const tabs = [
   ["bears", "Bear List"],
   ["opportunities", "Valuation Screen"],
   ["outperformers", "Outperformers"],
+  ["sector-etfs", "Sector ETFs"],
   ["sectors", "Sector Heatmap"],
   ["crossovers", "Crossover Alerts"],
 ];
@@ -83,6 +84,7 @@ export default function EmaScannerPage() {
             id={`tab-${id}`}
             key={id}
           >
+            {id === "sector-etfs" && <div className="loading" role="status">Loading Sector ETFs…</div>}
             {id === "genesis" && <div className="loading" role="status">Loading Genesis Watch…</div>}
           </section>
         ))}

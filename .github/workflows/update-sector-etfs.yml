@@ -1,0 +1,44 @@
+name: Update Sector ETFs
+
+on:
+  schedule:
+    - cron: '57 21 * * 1-5' # At least 57 minutes after the US regular close.
+    - cron: '47 2 * * 2-6'   # Retry the prior session if capture/publish was missed.
+    - cron: '42 11 * * 1-6'  # Final catch-up before the next regular open.
+  workflow_dispatch:
+
+concurrency:
+  group: sector-etfs-update-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install exchange calendar
+        run: pip install pandas==2.3.3 exchange-calendars==4.11.2
+      - name: Verify daily bars and build the sector comparison
+        run: python scripts/update_sector_etfs.py
+      - name: Commit and push only the verified sector snapshot
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/sector_etfs.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Refresh Sector ETFs for the latest completed stock session"
+          for attempt in 1 2 3; do
+            git pull --rebase
+            if git push; then exit 0; fi
+            sleep 5
+          done
+          exit 1
