@@ -59,7 +59,7 @@ const { chromium } = require('@playwright/test');
   assert.match(await page.locator('.snapshot-status').innerText(), /Last refresh attempt/);
   spyQuote = {c:999,t:quoteTime / 1000 + 3600};
   await Promise.all([page.waitForRequest(r => r.url().includes("api/quote?symbol=SPY")), page.getByRole("button", {name:"Refresh now"}).click()]);
-  await spyCard.getByText('No newer quote available', {exact:true}).waitFor();
+  await spyCard.locator('.snapshot-card__date').filter({hasText:'No newer quote available'}).waitFor();
   await ready();
   assert.match(await spyCard.innerText(), /Saved data.*\nNo newer quote available/s);
   assert.doesNotMatch(await spyCard.innerText(), /\$999\.00/);
