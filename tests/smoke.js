@@ -91,10 +91,18 @@ async function assertMobileSectionNavigation(page, dashboardName) {
   await page.waitForFunction((hash) => window.location.hash === hash, href);
 }
 
+const scannerQuotePrice = 612.34;
+const scannerQuoteTime = Math.floor(Date.now() / 1000) - 30;
 const checks = [
   {
     path: dashboardPath('ema-scanner'),
     name: 'EMA scanner',
+    prepare: async (page) => {
+      await page.route('**/api/quote?symbol=SPY', route =>
+        route.fulfill({json: {c: scannerQuotePrice, t: scannerQuoteTime}}));
+      await page.route('https://api.coingecko.com/**', route =>
+        route.fulfill({status: 503, json: {}}));
+    },
     assert: async (page) => {
       await page.waitForFunction(() => document.querySelectorAll('#scanner-table tbody tr').length >= 100, null, { timeout: 10000 });
       const rows = await page.locator('#scanner-table tbody tr').count();
@@ -150,6 +158,23 @@ const checks = [
         throw new Error('QQQ risk gauge should not appear in market context');
       }
       await expectText(page, 'Equities as of ' + scannerData.meta.date + ' (completed session)');
+      const spyQuote = page.locator('[data-index-quote="SPY"]');
+      await spyQuote.locator('time').waitFor();
+      if (!(await spyQuote.innerText()).includes(formatCurrency(scannerQuotePrice))
+          || await spyQuote.locator('time').getAttribute('datetime') !== new Date(scannerQuoteTime * 1000).toISOString()) {
+        throw new Error('SPY card does not show the actual quote and timestamp');
+      }
+      const spySaved = scannerData.index_context.find(row => row.symbol === 'SPY');
+      const spyCard = spyQuote.locator('..');
+      if (!(await spyCard.locator('.index-price-row').textContent()).includes('Saved close (' + (spySaved.as_of || scannerData.meta.date) + ')')
+          || !(await spyCard.locator('.index-price').innerText()).includes(formatCurrency(spySaved.price))
+          || !(await spyCard.locator('.index-risk-source').innerText()).includes(formatCurrency(scannerQuotePrice))) {
+        throw new Error('SPY card mixed the saved trend price and the risk quote: ' + await spyCard.innerText());
+      }
+      if (!(await page.locator('[data-index-quote="BTC"]').textContent()).includes('No quote available')
+          || !(await page.locator('[data-risk-asset="BTC"] .index-risk-source').innerText()).includes('saved history through')) {
+        throw new Error('BTC card did not label its quote outage and saved risk input');
+      }
       const btcSnapshot = scannerData.index_context.find(row => row.symbol === 'BTC');
       if (btcSnapshot?.as_of) {
         await expectText(page, 'BTC as of ' + btcSnapshot.as_of + '; refreshes independently.');
@@ -671,6 +696,7 @@ async function run() {
       });
 
       try {
+        if (check.prepare) await check.prepare(page);
         await page.goto(baseUrl + check.path, { waitUntil: 'domcontentloaded', timeout: 15000 });
         await check.assert(page);
         if (pageErrors.length) throw new Error(`page errors: ${pageErrors.join(' | ')}`);
