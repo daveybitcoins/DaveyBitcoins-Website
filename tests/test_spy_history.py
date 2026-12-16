@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pandas as pd
 from scripts import rebuild_spy_history as history
@@ -46,6 +46,33 @@ class SpyHistoryTests(unittest.TestCase):
                 self.assertEqual(rows[-1]['date'], expected)
                 self.assertEqual(metadata['last_date'], expected)
                 self.assertEqual(float(rows[-1]['total_return_index']), 100.0)
+
+    def test_invalid_completed_close_is_retried_but_intraday_is_ignored(self):
+        dates = pd.bdate_range('1993-01-29', '2026-12-16')
+        frame = pd.DataFrame({'Close': 100.0, 'Adj Close': 50.0}, index=dates)
+        frame.loc['2026-12-16'] = float('nan')
+        invalid = frame.copy()
+        invalid.loc['2026-12-15', 'Close'] = float('nan')
+        download = Mock(side_effect=[invalid, frame])
+        now = datetime.fromisoformat('2026-12-16T11:12:00-05:00')
+        with patch.object(history, 'publish_history') as publish:
+            history.refresh_history(download, now)
+        self.assertEqual(download.call_args_list, [
+            call(period='max'), call(start='1993-01-29', end='2026-12-16'),
+        ])
+        self.assertEqual(publish.call_args.args[0][-1], ('2026-12-15', 100., 50.))
+
+    def test_missing_or_bad_latest_close_does_not_publish(self):
+        dates = pd.bdate_range('1993-01-29', '2026-12-15')
+        frame = pd.DataFrame({'Close': 100.0, 'Adj Close': 50.0}, index=dates)
+        now = datetime.fromisoformat('2026-12-16T11:12:00-05:00')
+        with patch.object(history, 'publish_history') as publish:
+            with self.assertRaisesRegex(RuntimeError, 'Missing completed SPY session 2026-12-15'):
+                history.refresh_history(Mock(return_value=frame.iloc[:-1]), now)
+            frame.loc['2026-12-15', 'Adj Close'] = 0.0
+            with self.assertRaisesRegex(RuntimeError, 'Invalid SPY Adj Close for 2026-12-15'):
+                history.refresh_history(Mock(return_value=frame), now)
+        publish.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -7,7 +7,7 @@ import csv
 import hashlib
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import exchange_calendars as xcals
@@ -27,8 +27,11 @@ def latest_completed_session(now):
     return session.date()
 
 
-def write_history(frame, now=None):
-    cutoff = latest_completed_session(now or datetime.now(ZoneInfo('America/New_York')))
+def validated_rows(frame, cutoff):
+    if frame.empty or not {'Close', 'Adj Close'}.issubset(frame.columns.get_level_values(0)):
+        raise RuntimeError('Missing SPY close data; existing history preserved')
+    if not frame.index.is_unique or not frame.index.is_monotonic_increasing:
+        raise RuntimeError('Unsorted or duplicate SPY timestamps; existing history preserved')
     close, adjusted = frame['Close'], frame['Adj Close']
     if hasattr(close, 'columns'):
         close, adjusted = close.iloc[:, 0], adjusted.iloc[:, 0]
@@ -36,8 +39,36 @@ def write_history(frame, now=None):
             for d in frame.index if d.date() <= cutoff]
     if len(rows) < 8000 or rows[0][0] != '1993-01-29':
         raise RuntimeError('Incomplete SPY download; existing data preserved')
-    if any(not (math.isfinite(p) and math.isfinite(a) and p > 0 and a > 0) for _, p, a in rows):
-        raise RuntimeError('Invalid SPY price; existing data preserved')
+    for date, close_price, adjusted_price in rows:
+        for field, price in (('Close', close_price), ('Adj Close', adjusted_price)):
+            if not math.isfinite(price) or price <= 0:
+                raise RuntimeError(f'Invalid SPY {field} for {date}; existing history preserved')
+    if rows[-1][0] != cutoff.isoformat():
+        raise RuntimeError(f'Missing completed SPY session {cutoff}; '
+                           f'latest returned {rows[-1][0]}; existing history preserved')
+    return rows
+
+
+def write_history(frame, now=None):
+    cutoff = latest_completed_session(now or datetime.now(ZoneInfo('America/New_York')))
+    return publish_history(validated_rows(frame, cutoff))
+
+
+def refresh_history(download, now):
+    cutoff = latest_completed_session(now)
+    try:
+        rows = validated_rows(download(period='max'), cutoff)
+    except RuntimeError as exc:
+        print(f'First SPY download rejected: {exc}. Trying an explicit completed-session range.',
+              flush=True)
+        # Yahoo treats end as exclusive. Fetch the full history on both paths so
+        # corporate-action adjustments always come from one consistent response.
+        rows = validated_rows(download(start='1993-01-29',
+                                      end=(cutoff + timedelta(days=1)).isoformat()), cutoff)
+    return publish_history(rows)
+
+
+def publish_history(rows):
     path = ROOT / 'data_spy.csv'
     proxy = ROOT / 'data/spy_legacy_proxy.csv'
     if not proxy.exists() and path.exists():
@@ -71,5 +102,9 @@ if __name__ == '__main__':
     # Capture the cutoff before downloading so a request crossing the close
     # cannot admit a bar that was fetched while the session was still open.
     now = datetime.now(ZoneInfo('America/New_York'))
-    result = write_history(yf.download('SPY', period='max', interval='1d', auto_adjust=False, progress=False), now=now)
+    result = refresh_history(
+        lambda **kwargs: yf.download('SPY', interval='1d', auto_adjust=False,
+                                     progress=False, **kwargs),
+        now=now,
+    )
     print(json.dumps(result, indent=2))
