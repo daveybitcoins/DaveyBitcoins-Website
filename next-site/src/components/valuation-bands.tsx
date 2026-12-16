@@ -21,8 +21,11 @@ export function ValuationBands() {
     const timeout = setTimeout(() => controller.abort(), 15000);
     async function load() {
       try {
+        // The CDN can serve an older file even when the browser uses no-store.
+        // A fresh request URL keeps the completed close and earnings anchor current.
+        const refresh = Date.now();
         const responses = await Promise.all(["/data_spy.csv", "/data/spy_valuation.json"].map(path =>
-          fetch(path, { cache: "no-store", signal: controller.signal }).then(response => {
+          fetch(`${path}?refresh=${refresh}`, { cache: "no-store", signal: controller.signal }).then(response => {
             if (!response.ok) throw new Error("Saved market data could not be loaded.");
             return response;
           })));
