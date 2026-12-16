@@ -300,6 +300,23 @@
     // === INDEX CONTEXT ===
     const WORKER_URL = 'https://daveybitcoins-api.dave-erazo78.workers.dev';
 
+    const indexQuotes = new Map();
+    const indexQuoteClock = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+    });
+
+    function validIndexQuote(price, timestamp) {
+        return Number.isFinite(price) && price > 0 && Number.isFinite(timestamp) && timestamp > 0
+            && timestamp * 1000 <= Date.now() + 60000;
+    }
+
+    function renderIndexQuote(symbol) {
+        const quote = indexQuotes.get(symbol);
+        if (!quote) return 'No quote available · showing saved close below';
+        const stamp = new Date(quote.timestamp * 1000);
+        return `Latest quote: <strong>${fmtPrice(quote.price)}</strong> · <time datetime="${stamp.toISOString()}">${escapeHtml(indexQuoteClock.format(stamp))} ET</time>`;
+    }
+
     function currentSummary() {
         const summary = DATA.ai_summary;
         if (!summary?.market_overview || !DATA.meta?.date || !DATA.meta?.generated_at
@@ -351,7 +368,9 @@
         );
         const results = await Promise.all(updates);
         results.forEach(r => {
-            if (!r) return;
+            if (!r || !validIndexQuote(r.price, r.timestamp) || r.timestamp < (indexQuotes.get(r.symbol)?.timestamp ?? 0)) return;
+            indexQuotes.set(r.symbol, r);
+            document.querySelectorAll(`[data-index-quote="${r.symbol}"]`).forEach(row => { row.innerHTML = renderIndexQuote(r.symbol); });
             // Update header pill
             const pill = document.getElementById('pill-' + r.symbol);
             if (pill) {
@@ -417,7 +436,7 @@
         return { zone: names[i], zone_color: colors[i] };
     }
 
-    function renderRiskBar(risk_combo, zone, zone_color, href, label, riskLabel) {
+    function renderRiskBar(risk_combo, zone, zone_color, href, label, riskLabel, reading) {
         if (risk_combo == null) return "";
         const r = risk_combo;
         const color = riskColor(r);
@@ -436,6 +455,7 @@
                 <div style="display:flex;justify-content:space-between;margin-top:0.25rem;font-size:0.56rem;color:var(--text-dim);opacity:0.75;">
                     <span>0.10</span><span>${label === "BTC" ? "0.25" : "0.30"}</span><span>0.50</span><span>0.75</span><span>0.90</span>
                 </div>
+                ${reading ? `<div class="index-risk-source" style="text-align:center;font-size:0.65rem;color:var(--text-dim);">Risk input: ${reading.quoteTime ? `${fmtPrice(reading.price)} quote · <time datetime="${new Date(reading.quoteTime * 1000).toISOString()}">${escapeHtml(indexQuoteClock.format(reading.quoteTime * 1000))} ET</time>` : `saved history through ${escapeHtml(reading.date)}`}</div>` : ''}
                 ${href ? `<a href="${href}" style="display:block;text-align:center;margin-top:0.3rem;font-size:0.65rem;color:var(--accent);text-decoration:none;opacity:0.8;">View Full ${label} Metric \u2192</a>` : ''}
             </div>`;
     }
@@ -443,7 +463,7 @@
     function renderBtcRisk(idx) {
         const src = btcRiskData;
         if (!src) return "";
-        return renderRiskBar(src.risk_combo, src.zone, src.zone_color, "risk-metric.html", "BTC", "Combined Risk");
+        return renderRiskBar(src.risk_combo, src.zone, src.zone_color, "risk-metric.html", "BTC", "Combined Risk", src);
     }
 
     // BTC combined risk — computed client-side from data.csv + live CoinGecko price
@@ -458,18 +478,21 @@
                 const [date, price] = row.split(',');
                 return [date, Number(price)];
             }).filter(row => Number.isFinite(row[1]) && row[1] > 0);
+            let quoteTime = null;
             try {
                 const response = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd&include_last_updated_at=true', { signal: AbortSignal.timeout(5000) });
                 const data = await response.json();
                 const price = data.bitcoin?.usd, timestamp = data.bitcoin?.last_updated_at;
                 if (Number.isFinite(price) && price > 0 && Number.isFinite(timestamp) && timestamp > 0 && timestamp * 1000 <= Date.now() + 60000 && Date.now() - timestamp * 1000 <= 3600000) {
                     const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
-                    if (date === raw.at(-1)[0]) raw.at(-1)[1] = price;
-                    else if (date > raw.at(-1)[0]) raw.push([date, price]);
+                    if (date > raw.at(-1)[0]) {
+                        raw.push([date, price]);
+                        quoteTime = timestamp;
+                    }
                 }
             } catch { /* Use saved history when quotes are unavailable. */ }
             const point = bitcoinSnapshot(raw);
-            btcRiskData = Object.assign({ risk_combo: point.risk }, classifyRisk(point.risk, 'BTC'));
+            btcRiskData = Object.assign({ risk_combo: point.risk, price: point.price, date: point.date, quoteTime }, classifyRisk(point.risk, 'BTC'));
         } catch (e) {
             console.warn('BTC risk computation failed:', e);
         }
@@ -491,11 +514,14 @@
         let quote = null;
         try {
             const response = await fetch(WORKER_URL + '/api/quote?symbol=' + symbol, { signal: AbortSignal.timeout(5000) });
-            if (response.ok) quote = await response.json();
+            if (response.ok) {
+                const candidate = await response.json();
+                if (validIndexQuote(candidate?.c, candidate?.t)) quote = candidate;
+            }
         } catch { /* Fall back to the saved weekly signal. */ }
         const { spySnapshot } = await import('/market-models.js');
         const point = spySnapshot(raw, quote);
-        return Object.assign({ risk_combo: point.risk }, classifyRisk(point.risk, symbol));
+        return Object.assign({ risk_combo: point.risk, price: point.price, date: point.date, quoteTime: point.live ? quote.t : null }, classifyRisk(point.risk, symbol));
     }
 
     async function computeSpyRisk() {
@@ -508,7 +534,7 @@
 
     function renderSpyRisk() {
         if (!spyRiskData) return "";
-        return renderRiskBar(spyRiskData.risk_combo, spyRiskData.zone, spyRiskData.zone_color, "spy-risk-metric.html", "SPY", "200W Risk");
+        return renderRiskBar(spyRiskData.risk_combo, spyRiskData.zone, spyRiskData.zone_color, "spy-risk-metric.html", "SPY", "200W Risk", spyRiskData);
     }
 
     function renderIndexCard() {
@@ -516,14 +542,15 @@
         return `
             <div class="card index-context-card">
                 <h2>Market Index Context</h2>
-                <p class="index-data-note" style="color:var(--text-dim);font-size:0.75rem;margin:0 0 1rem;">Equities as of ${escapeHtml(DATA.meta.date)} (completed session).${DATA.index_context.find(idx => idx.symbol === 'BTC')?.as_of ? ` BTC as of ${escapeHtml(DATA.index_context.find(idx => idx.symbol === 'BTC').as_of)}; refreshes independently.` : ''} Header quotes refresh live when available.</p>
+                <p class="index-data-note" style="color:var(--text-dim);font-size:0.75rem;margin:0 0 1rem;">Equities as of ${escapeHtml(DATA.meta.date)} (completed session).${DATA.index_context.find(idx => idx.symbol === 'BTC')?.as_of ? ` BTC as of ${escapeHtml(DATA.index_context.find(idx => idx.symbol === 'BTC').as_of)}; refreshes independently.` : ''} EMA signals and returns use the saved snapshot. Quotes and risk inputs are labeled separately.</p>
                 <div class="stats-row">
                     ${DATA.index_context.filter(idx => idx.symbol !== 'QQQ').map(idx => `
                         <div class="stat-box">
                             <div class="value" style="font-size:1.2rem;">
                                 ${idx.symbol === 'BTC' ? `<a href="risk-metric.html" style="color:inherit;text-decoration:none;">${idx.symbol}</a>` : idx.symbol === 'SPY' ? `<a href="spy-risk-metric.html" style="color:inherit;text-decoration:none;">${idx.symbol}</a>` : idx.symbol} ${signalBadge(idx.signal)} ${idx.vol_quality ? volBadge(idx.vol_quality) : ''}
                             </div>
-                            <div class="label index-price-row"><strong class="index-price">${fmtPrice(idx.price)}</strong> <span class="${colorClass(idx.chg_1d)}">${fmtPct(idx.chg_1d)}</span> <span style="font-size:0.7rem;color:var(--text-dim);">${idx.rel_vol ? idx.rel_vol.toFixed(2) + 'x vol' : ''}</span></div>
+                            <div class="label index-quote-row" style="font-size:0.75rem;" data-index-quote="${escapeHtml(idx.symbol)}">${renderIndexQuote(idx.symbol)}</div>
+                            <div class="label index-price-row"><span style="font-size:0.7rem;">Saved close (${escapeHtml(idx.as_of || DATA.meta.date)}):</span> <strong class="index-price">${fmtPrice(idx.price)}</strong> <span class="${colorClass(idx.chg_1d)}">${fmtPct(idx.chg_1d)}</span> <span style="font-size:0.7rem;color:var(--text-dim);">${idx.rel_vol ? idx.rel_vol.toFixed(2) + 'x vol' : ''}</span></div>
                             <div class="index-ma-grid">
                                 ${[[8, idx.ema8, idx.price_vs_8w], [13, idx.ema13, idx.price_vs_13w], [21, idx.ema21, idx.price_vs_21w]].map(([weeks, average, change]) => `
                                     <div class="index-ma ${colorClass(change)}">
