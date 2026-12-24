@@ -3,11 +3,12 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRICE_MAX_AGE_DAYS = {
@@ -15,6 +16,12 @@ PRICE_MAX_AGE_DAYS = {
     "data_spy.csv": 4,
     "data_qqq.csv": 4,
     "data_vix.csv": 4,
+}
+PRICE_FEEDS = {
+    "btc": "data.csv",
+    "spy": "data_spy.csv",
+    "qqq": "data_qqq.csv",
+    "vix": "data_vix.csv",
 }
 SCANNER_MAX_AGE_DAYS = 3
 DIVIDEND_MAX_AGE_DAYS = 10
@@ -61,7 +68,7 @@ def require_fresh_date(value, label, max_age_days, today=None):
     return parsed
 
 
-def validate_price_csv(path, min_rows, max_age_days):
+def validate_price_csv(path, min_rows, max_age_days, today=None):
     full_path = os.path.join(ROOT_DIR, path)
     if not os.path.exists(full_path):
         fail(f"{path} is missing")
@@ -73,7 +80,7 @@ def validate_price_csv(path, min_rows, max_age_days):
         if header != expected_header:
             fail(f"{path} header must be {expected_header}")
 
-        prev_date = None
+        first_date = prev_date = None
         count = 0
         for line_no, row in enumerate(reader, start=2):
             if len(row) != len(expected_header):
@@ -94,13 +101,15 @@ def validate_price_csv(path, min_rows, max_age_days):
                 or (numeric_price == 0 and path != "data.csv")
             ):
                 fail(f"{path}:{line_no} invalid price {price!r}")
+            first_date = first_date or date_value
             prev_date = date_value
             count += 1
 
     if count < min_rows:
         fail(f"{path} has only {count} rows; expected at least {min_rows}")
-    require_fresh_date(prev_date, f"{path} latest date", max_age_days)
+    require_fresh_date(prev_date, f"{path} latest date", max_age_days, today=today)
     print(f"OK {path}: {count} rows through {prev_date}")
+    return first_date, prev_date, count
 
 
 def require_keys(obj, keys, label):
@@ -344,6 +353,41 @@ def validate_valuation(today=None):
     print(f"OK data/spy_valuation.json through {data['as_of']}")
 
 
+def validate_price_feed(feed, now=None):
+    """Validate just the output independently produced by one feed job."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None or now.utcoffset() is None:
+        fail("Price feed validation requires a timezone-aware timestamp")
+    now = now.astimezone(timezone.utc)
+    path = PRICE_FEEDS[feed]
+    if feed == "btc":
+        expected = (now.date() - timedelta(days=1)).isoformat()
+    else:
+        try:
+            from .market_sessions import last_completed_session
+        except ImportError:
+            from market_sessions import last_completed_session
+        # QQQ and VIX have conservative post-close publication buffers. VIX's
+        # options close is later than the equity bell, including early closes.
+        delay = {"spy": 0, "qqq": 20, "vix": 35}[feed]
+        expected = last_completed_session(now - timedelta(minutes=delay))
+
+    # Use the actual completed session rather than calendar-age alone.
+    first, last, count = validate_price_csv(path, 1000, 0, today=date.fromisoformat(expected))
+    if last != expected:
+        fail(f"{path} latest date must be completed session {expected}; got {last}")
+    if feed == "spy":
+        metadata = load_json("data/spy_history_metadata.json")
+        required = ["first_date", "last_date", "rows", "sha256"]
+        require_keys(metadata, required, "SPY history metadata")
+        with open(os.path.join(ROOT_DIR, path), "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        if (metadata["first_date"], metadata["last_date"], metadata["rows"], metadata["sha256"]) != (
+            first, last, count, digest
+        ):
+            fail("SPY history metadata does not reconcile to CSV")
+
+
 def validate_prices():
     for path, max_age_days in PRICE_MAX_AGE_DAYS.items():
         validate_price_csv(path, 1000, max_age_days)
@@ -352,6 +396,7 @@ def validate_prices():
 def main():
     parser = argparse.ArgumentParser(description="Validate generated website data files")
     parser.add_argument("--prices", action="store_true", help="validate BTC/SPY/QQQ/VIX CSV files")
+    parser.add_argument("--price-feed", choices=PRICE_FEEDS, help="validate one independently published feed")
     parser.add_argument("--scanner", action="store_true", help="validate EMA scanner JSON")
     parser.add_argument("--dividends", action="store_true", help="validate dividend tracker JSON")
     parser.add_argument("--valuation", action="store_true", help="validate SPY valuation JSON")
@@ -361,12 +406,14 @@ def main():
     if args.allow_stale_equities and not args.scanner:
         parser.error("--allow-stale-equities requires --scanner")
 
-    if not (args.prices or args.scanner or args.dividends or args.valuation):
+    if not (args.prices or args.price_feed or args.scanner or args.dividends or args.valuation):
         args.prices = args.scanner = args.dividends = args.valuation = True
 
     try:
         if args.prices:
             validate_prices()
+        if args.price_feed:
+            validate_price_feed(args.price_feed)
         if args.scanner:
             validate_scanner(allow_stale_equities=args.allow_stale_equities)
         if args.dividends:

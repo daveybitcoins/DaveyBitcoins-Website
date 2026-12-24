@@ -7,24 +7,19 @@ import csv
 import hashlib
 import json
 import math
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import exchange_calendars as xcals
+if __package__:
+    from .market_sessions import exchange_sessions, last_completed_session
+else:
+    from market_sessions import exchange_sessions, last_completed_session
 
 ROOT = Path(__file__).resolve().parents[1]
 
 def latest_completed_session(now):
     """Use the exchange close, including holidays, early closes and DST."""
-    if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError('now must be timezone-aware')
-    today = now.astimezone(ZoneInfo('America/New_York')).date()
-    calendar = xcals.get_calendar('XNYS', start=f'{today.year - 1}-01-01',
-                                  end=f'{today.year + 1}-12-31')
-    session = calendar.date_to_session(today.isoformat(), direction='previous')
-    if calendar.session_close(session) > now:
-        session = calendar.previous_session(session)
-    return session.date()
+    return date.fromisoformat(last_completed_session(now))
 
 
 def validated_rows(frame, cutoff):
@@ -46,6 +41,23 @@ def validated_rows(frame, cutoff):
     if rows[-1][0] != cutoff.isoformat():
         raise RuntimeError(f'Missing completed SPY session {cutoff}; '
                            f'latest returned {rows[-1][0]}; existing history preserved')
+
+    # A frame can have today's close and still silently omit yesterday's bar.
+    # Verify every session from SPY inception; the 1993-present retained series
+    # matches XNYS exactly (including historical exchange closures).
+    returned = [d for d, _, _ in rows]
+    if len(set(returned)) != len(returned):
+        raise RuntimeError('Duplicate SPY session dates; existing history preserved')
+    expected = set(exchange_sessions('1993-01-29', cutoff.isoformat()))
+    actual = set(returned)
+    missing = sorted(expected - actual)
+    if missing:
+        raise RuntimeError(f'Missing SPY session(s): {", ".join(missing[:5])} '
+                           f'({len(missing)} total); existing history preserved')
+    unexpected = sorted(actual - expected)
+    if unexpected:
+        raise RuntimeError(f'Unexpected non-session SPY date(s): {", ".join(unexpected[:5])} '
+                           f'({len(unexpected)} total); existing history preserved')
     return rows
 
 
@@ -58,7 +70,7 @@ def refresh_history(download, now):
     cutoff = latest_completed_session(now)
     try:
         rows = validated_rows(download(period='max'), cutoff)
-    except RuntimeError as exc:
+    except Exception as exc:
         print(f'First SPY download rejected: {exc}. Trying an explicit completed-session range.',
               flush=True)
         # Yahoo treats end as exclusive. Fetch the full history on both paths so

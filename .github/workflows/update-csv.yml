@@ -7,164 +7,210 @@ on:
     - cron: '23 22 * * 1-5' # 5:23 PM EST / 6:23 PM EDT, after the close
   workflow_dispatch:
 
+# Serialize publication across runs without aborting a validated in-progress update.
 concurrency:
   group: price-data-update
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  update:
+  btc:
+    name: Refresh BTC completed UTC candles
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: Install dependencies
         run: pip install -r requirements-actions.txt
 
-      - name: Fetch latest SPY and VIX data
+      - name: Test BTC history handling
+        run: python -m unittest discover -s tests -p test_btc_closes.py
+
+      - name: Refresh BTC (bounded feed retries)
+        shell: bash
         run: |
-          python3 -c "
-          import yfinance as yf
-          import csv, os
-          from datetime import datetime
+          for attempt in 1 2 3; do
+            if python scripts/update_btc_closes.py >"$RUNNER_TEMP/btc-refresh.log" 2>&1; then
+              cat "$RUNNER_TEMP/btc-refresh.log"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/btc-refresh.log"
+            # Respect access denials; do not keep requesting a denied feed.
+            if grep -Eiq 'HTTP (Error )?403|403 Client Error|Forbidden' "$RUNNER_TEMP/btc-refresh.log"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 30))
+          done
 
-          def update_csv(ticker, filename):
-              filepath = filename
-              if not os.path.exists(filepath):
-                  print(f'{filepath} not found, skipping')
-                  return
+      - name: Validate only BTC data
+        run: python scripts/validate_data.py --price-feed btc
 
-              # Read existing dates
-              existing = {}
-              with open(filepath, 'r') as f:
-                  reader = csv.reader(f)
-                  header = next(reader)
-                  for row in reader:
-                      existing[row[0]] = row[1]
-
-              last_date = max(existing.keys())
-              print(f'{ticker}: last date in CSV = {last_date}')
-
-              # Fetch last 7 days
-              # Keep the dashboard on actual split-adjusted closes. Explicitly
-              # opt out of dividend adjustment so yfinance default changes
-              # cannot put the CSV out of sync with Finnhub's live quote.
-              data = yf.download(
-                  ticker, period='7d', interval='1d',
-                  auto_adjust=False, progress=False
-              )
-              if data.empty:
-                  print(f'  No data returned for {ticker}')
-                  return
-
-              added = 0
-              updated = 0
-              for date, row in data.iterrows():
-                  ds = date.strftime('%Y-%m-%d')
-                  close_val = row['Close']
-                  price = str(round(float(close_val.iloc[0] if hasattr(close_val, 'iloc') else close_val), 2))
-                  if ds > last_date:
-                      existing[ds] = price
-                      added += 1
-                      print(f'  Added: {ds}, {price}')
-                  elif ds == last_date and price != existing.get(ds):
-                      old_price = existing.get(ds)
-                      existing[ds] = price
-                      updated += 1
-                      print(f'  Updated: {ds}, {old_price} -> {price}')
-
-              # Write back sorted
-              with open(filepath, 'w', newline='') as f:
-                  f.write('date,price\n')
-                  for d in sorted(existing.keys()):
-                      f.write(f'{d},{existing[d]}\n')
-
-              print(f'  {ticker}: added {added}, updated {updated}')
-
-
-          update_csv('QQQ', 'data_qqq.csv')
-          update_csv('^VIX', 'data_vix.csv')
-          "
-
-      - name: Rebuild consistent SPY history
-        run: python3 scripts/rebuild_spy_history.py
-
-      - name: Fetch live QQQ quote from Finnhub
-        env:
-          FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
-        run: |
-          python3 -c "
-          import urllib.request, json, csv, os
-          from datetime import datetime, timezone
-
-          key = os.environ.get('FINNHUB_KEY', '')
-          if not key:
-              print('No FINNHUB_KEY secret set, skipping live quotes')
-              exit(0)
-
-          def update_with_finnhub(symbol, filename):
-              if not os.path.exists(filename):
-                  print(f'{filename} not found, skipping')
-                  return
-              url = f'https://finnhub.io/api/v1/quote?symbol={symbol}&token={key}'
-              try:
-                  resp = urllib.request.urlopen(url)
-                  data = json.loads(resp.read())
-              except Exception as e:
-                  print(f'  Finnhub API error for {symbol}: {e}')
-                  return
-              if not data.get('c') or data['c'] == 0:
-                  print(f'  No valid quote for {symbol}')
-                  return
-              price = str(round(data['c'], 2))
-              ts = data.get('t', 0)
-              dt = datetime.fromtimestamp(ts, tz=timezone.utc)
-              date_str = dt.strftime('%Y-%m-%d')
-
-              existing = {}
-              with open(filename, 'r') as f:
-                  reader = csv.reader(f)
-                  header = next(reader)
-                  for row in reader:
-                      existing[row[0]] = row[1]
-
-              last_date = max(existing.keys())
-              if date_str >= last_date:
-                  old = existing.get(date_str, 'N/A')
-                  existing[date_str] = price
-                  with open(filename, 'w', newline='') as f:
-                      f.write('date,price\n')
-                      for d in sorted(existing.keys()):
-                          f.write(f'{d},{existing[d]}\n')
-                  print(f'  {symbol}: Finnhub quote {price} for {date_str} (was {old})')
-              else:
-                  print(f'  {symbol}: Finnhub date {date_str} older than CSV {last_date}, skipping')
-
-
-          update_with_finnhub('QQQ', 'data_qqq.csv')
-          "
-
-      - name: Test completed BTC candle handling
-        run: python3 -m unittest discover -s tests -p test_btc_closes.py
-
-      - name: Refresh completed BTC daily closes
-        run: python3 scripts/update_btc_closes.py
-
-      - name: Validate generated price data
-        run: python scripts/validate_data.py --prices
-
-      - name: Commit and push if changed
+      - name: Publish only BTC data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data.csv data_spy.csv data_qqq.csv data_vix.csv data/spy_history_metadata.json
+          git add -- data.csv
           git diff --cached --quiet && echo "No changes" && exit 0
-          git commit -m "Update price data $(date -u +%Y-%m-%d)"
-          git pull --rebase --autostash
-          git push
+          git commit -m "Update BTC price history $(date -u +%Y-%m-%d)"
+          git pull --rebase origin main
+          git push origin HEAD:main
+  spy:
+    name: Refresh SPY completed sessions
+    needs: btc
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements-actions.txt
+
+      - name: Test SPY history handling
+        run: python -m unittest discover -s tests -p test_spy_history.py
+
+      - name: Refresh SPY (bounded feed retries)
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if python scripts/rebuild_spy_history.py >"$RUNNER_TEMP/spy-refresh.log" 2>&1; then
+              cat "$RUNNER_TEMP/spy-refresh.log"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/spy-refresh.log"
+            # Respect access denials; do not keep requesting a denied feed.
+            if grep -Eiq 'HTTP (Error )?403|403 Client Error|Forbidden' "$RUNNER_TEMP/spy-refresh.log"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 30))
+          done
+
+      - name: Validate only SPY data
+        run: python scripts/validate_data.py --price-feed spy
+
+      - name: Publish only SPY data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -- data_spy.csv data/spy_history_metadata.json
+          git diff --cached --quiet && echo "No changes" && exit 0
+          git commit -m "Update SPY price history $(date -u +%Y-%m-%d)"
+          git pull --rebase origin main
+          git push origin HEAD:main
+  qqq:
+    name: Refresh QQQ completed sessions
+    needs: spy
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements-actions.txt
+
+      - name: Refresh QQQ (bounded feed retries)
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if python scripts/update_equity_closes.py --qqq >"$RUNNER_TEMP/qqq-refresh.log" 2>&1; then
+              cat "$RUNNER_TEMP/qqq-refresh.log"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/qqq-refresh.log"
+            # Respect access denials; do not keep requesting a denied feed.
+            if grep -Eiq 'HTTP (Error )?403|403 Client Error|Forbidden' "$RUNNER_TEMP/qqq-refresh.log"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 30))
+          done
+
+      - name: Validate only QQQ data
+        run: python scripts/validate_data.py --price-feed qqq
+
+      - name: Publish only QQQ data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -- data_qqq.csv
+          git diff --cached --quiet && echo "No changes" && exit 0
+          git commit -m "Update QQQ price history $(date -u +%Y-%m-%d)"
+          git pull --rebase origin main
+          git push origin HEAD:main
+  vix:
+    name: Refresh VIX completed dated closes
+    needs: qqq
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements-actions.txt
+
+      - name: Refresh VIX (bounded feed retries)
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if python scripts/update_equity_closes.py --vix >"$RUNNER_TEMP/vix-refresh.log" 2>&1; then
+              cat "$RUNNER_TEMP/vix-refresh.log"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/vix-refresh.log"
+            # Respect access denials; do not keep requesting a denied feed.
+            if grep -Eiq 'HTTP (Error )?403|403 Client Error|Forbidden' "$RUNNER_TEMP/vix-refresh.log"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 30))
+          done
+
+      - name: Validate only VIX data
+        run: python scripts/validate_data.py --price-feed vix
+
+      - name: Publish only VIX data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -- data_vix.csv
+          git diff --cached --quiet && echo "No changes" && exit 0
+          git commit -m "Update VIX price history $(date -u +%Y-%m-%d)"
+          git pull --rebase origin main
+          git push origin HEAD:main

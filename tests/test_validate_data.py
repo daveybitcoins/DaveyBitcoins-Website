@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import tempfile
 import unittest
@@ -58,6 +59,63 @@ class ValidateDataTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "invalid date"):
             validate_data.parse_date("2026-02-30", "market data")
+
+    def _write_price_fixture(self, root, feed, last):
+        path = root / validate_data.PRICE_FEEDS[feed]
+        days = [last - timedelta(days=i) for i in range(1000)]
+        values = [d.isoformat() + ",100" + (",100" if feed == "spy" else "") for d in reversed(days)]
+        header = "date,price,total_return_index" if feed == "spy" else "date,price"
+        path.write_text(header + "\n" + "\n".join(values) + "\n")
+        if feed == "spy":
+            (root / "data").mkdir(exist_ok=True)
+            (root / "data/spy_history_metadata.json").write_text(json.dumps({
+                "first_date": min(days).isoformat(), "last_date": last.isoformat(),
+                "rows": len(days), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }))
+
+    def test_independent_price_feed_validation_and_stock_holiday(self):
+        # Christmas Day closed for NYSE, but Christmas Eve UTC BTC candle is complete.
+        now = datetime.fromisoformat("2026-12-25T01:00:00+00:00")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with mock.patch.object(validate_data, "ROOT_DIR", str(root)):
+                # Equity failure (missing SPY et al.) cannot block BTC.
+                self._write_price_fixture(root, "btc", date(2026, 12, 24))
+                validate_data.validate_price_feed("btc", now)
+                with self.assertRaisesRegex(ValueError, "data_spy.csv is missing"):
+                    validate_data.validate_price_feed("spy", now)
+                # Reverse failure does not block SPY, QQQ or VIX.
+                (root / "data.csv").unlink()
+                for feed in ("spy", "qqq", "vix"):
+                    self._write_price_fixture(root, feed, date(2026, 12, 24))
+                    validate_data.validate_price_feed(feed, now)
+                with self.assertRaisesRegex(ValueError, "data.csv is missing"):
+                    validate_data.validate_price_feed("btc", now)
+                # One newest row that looks fresh but is one completed day short fails.
+                self._write_price_fixture(root, "btc", date(2026, 12, 23))
+                with self.assertRaisesRegex(ValueError, "stale"):
+                    validate_data.validate_price_feed("btc", now)
+                # SPY metadata must correspond to this exact file.
+                (root / "data/spy_history_metadata.json").write_text("{}")
+                with self.assertRaisesRegex(ValueError, "metadata missing keys"):
+                    validate_data.validate_price_feed("spy", now)
+
+    def test_price_feed_post_close_buffers_and_early_close(self):
+        for feed, after in [("qqq", "18:20"), ("vix", "18:35")]:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                with mock.patch.object(validate_data, "ROOT_DIR", str(root)):
+                    self._write_price_fixture(root, feed, date(2026, 12, 23))
+                    validate_data.validate_price_feed(feed, datetime.fromisoformat("2026-12-24T18:10:00+00:00"))
+                    # Prior session is not acceptable when the buffer has expired.
+                    now = datetime.fromisoformat(f"2026-12-24T{after}:01+00:00")
+                    with self.assertRaisesRegex(ValueError, "stale"):
+                        validate_data.validate_price_feed(feed, now)
+                    self._write_price_fixture(root, feed, date(2026, 12, 24))
+                    validate_data.validate_price_feed(feed, now)
+                    # Reject a row written before the session's publication window.
+                    with self.assertRaisesRegex(ValueError, "future"):
+                        validate_data.validate_price_feed(feed, datetime.fromisoformat("2026-12-24T18:10:00+00:00"))
 
     def test_scanner_checks_every_row(self):
         with tempfile.TemporaryDirectory() as directory:
