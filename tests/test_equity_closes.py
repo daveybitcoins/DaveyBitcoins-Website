@@ -60,6 +60,28 @@ class EquityCloseTests(unittest.TestCase):
         self.assertEqual([result[d] for d in sorted(existing)], ["23.76", "21.85", "19.08", "18.21"])
         self.assertEqual(result[date(2026, 11, 26)], "20.00")
 
+    def test_official_vix_restatement_survives_two_stale_refreshes(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "data_vix.csv"
+            original = ("date,price\n2026-11-25,28.29\n2026-11-27,23.81\n"
+                        "2026-11-30,21.96\n2026-12-01,19.26\n2026-12-02,18.38\n")
+            corrected = ("date,price\n2026-11-25,28.29\n2026-11-27,23.76\n"
+                         "2026-11-30,21.85\n2026-12-01,19.08\n2026-12-02,18.21\n")
+            path.write_text(original)
+            source = frame(("2026-11-25", 28.29), ("2026-11-27", 23.809999),
+                           ("2026-11-30", 21.959999), ("2026-12-01", 19.26), ("2026-12-02", 18.379999))
+            now = datetime(2026, 12, 2, 23, tzinfo=timezone.utc)
+            for _ in range(2):
+                refresh("vix", lambda **kw: source, now=now, root=d)
+                self.assertEqual(path.read_text(), corrected)
+            for invalid in (source.drop(pd.Timestamp("2026-11-27")),
+                            source.assign(Close=[28.29, 24.01, 21.96, 19.26, 18.38])):
+                with self.assertRaises(RuntimeError):
+                    refresh("vix", lambda **kw: invalid, now=now, root=d)
+                self.assertEqual(path.read_text(), corrected)
+            unchanged = reconcile({date(2026, 11, 25): "28.29"}, source, "qqq", date(2026, 11, 25), date(2026, 12, 2))
+            self.assertEqual(unchanged[date(2026, 11, 27)], "23.81")
+
     def test_reject_invalid_previous_row_if_latest_not_final(self):
         with self.assertRaisesRegex(RuntimeError, "beyond completed cutoff"):
             reconcile({date(2026, 12, 24): "680.00"}, frame(("2026-12-23", 677.26)),

@@ -18,6 +18,17 @@ FEEDS = {
     "vix": ("^VIX", "data_vix.csv", 35),
 }
 LOOKBACK_DAYS = 60
+# Cboe's official Dec. 7, 2026 restatement (C2026120701), page 1:
+# https://cdn.cboe.com/resources/release_notes/2026/Announcement_Regarding_Restated_Values_VIX_and_Related_Indices.pdf
+# Yahoo continued to return the originally published closes on Dec. 26.
+# Accept the original or corrected quote; fail closed on any other value
+# until a new official restatement can be checked.
+VIX_RESTATEMENTS = {
+    date(2026, 11, 27): ("23.81", "23.76"),
+    date(2026, 11, 30): ("21.96", "21.85"),
+    date(2026, 12, 1): ("19.26", "19.08"),
+    date(2026, 12, 2): ("18.38", "18.21"),
+}
 
 
 def completed_cutoff(feed, now=None):
@@ -86,6 +97,13 @@ def reconcile(existing, frame, feed, start, cutoff):
     # Keep the last-known file untouched until it can be reconciled safely.
     if max(existing) > cutoff:
         raise RuntimeError(f"{feed}: stored data extends beyond completed cutoff {cutoff}; retry after close")
+    if feed == "vix":
+        for d, (original, corrected) in VIX_RESTATEMENTS.items():
+            if d not in incoming:
+                continue  # Do not synthesize a missing source observation.
+            if incoming[d] not in (original, corrected):
+                raise RuntimeError(f"vix: unexpected close for restated date {d}; verify Cboe bulletin")
+            incoming[d] = corrected
     merged = dict(existing)
     for d, p in incoming.items():
         if d not in existing or float(existing[d]) != float(p):
